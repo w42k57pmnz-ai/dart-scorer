@@ -1,0 +1,135 @@
+"""Mischt eigene Fotos und künstliche Bilder und bereitet sie für das Modell auf."""
+import io
+import json
+import zlib
+
+import numpy as np
+import torch
+from PIL import Image, ImageFilter
+
+from . import synth
+from .geometry import ANCHORS, homography, project
+from .limits import DATA
+
+VIEW_MM = 200  # halbe Kantenlänge der entzerrten Draufsicht
+SIZES = {"board": 512, "tips": 800}
+CHANNELS = {"board": 4, "tips": 1}
+STRIDE = 2  # Auflösung der Ausgabe: halbe Eingabegröße
+
+
+def board_to_view(size):
+    """Abbildung von mm auf Pixel der entzerrten Draufsicht."""
+    s = size / (2 * VIEW_MM)
+    return np.array([[s, 0, VIEW_MM * s], [0, -s, VIEW_MM * s], [0, 0, 1]])
+
+
+def real_items(validation):
+    """Eigene Bilder; rund 15 % bleiben fest für die Prüfung reserviert."""
+    items = []
+    for path in sorted((DATA / "labels").glob("*.json")):
+        item = json.loads(path.read_text("utf-8"))
+        if (zlib.crc32(item["id"].encode()) % 100 < 15) == validation:
+            items.append(item)
+    return items
+
+
+def load_real(item):
+    image = Image.open(DATA / "images" / f"{item['id']}.jpg").convert("RGB")
+    anchors = np.array([[p["x"], p["y"]] for p in item["anchors"]], float)
+    tips = np.array([[p["x"], p["y"]] for p in item["darts"]], float).reshape(-1, 2)
+    return image, anchors, tips
+
+
+def warp(image, matrix, size, fill=(0, 0, 0)):
+    """Wendet eine Abbildung Bild -> Ausgabe an, mit Vorverkleinerung gegen Treppeneffekte."""
+    corners = project(matrix, [[0, 0], [image.width, 0], [image.width, image.height], [0, image.height]])
+    edges = np.linalg.norm(corners - np.roll(corners, 1, 0), axis=1).max() / max(image.size)
+    factor = int(1 / edges) if edges < 0.5 else 1
+    if factor > 1:
+        image = image.reduce(factor)
+        matrix = matrix @ np.diag([factor, factor, 1.0])
+    inverse = np.linalg.inv(matrix)
+    inverse /= inverse[2, 2]
+    return image.transform((size, size), Image.PERSPECTIVE, inverse.ravel()[:8], Image.BILINEAR, fillcolor=fill)
+
+
+def photometric(rng, image):
+    if rng.random() < 0.35:
+        image = image.filter(ImageFilter.GaussianBlur(rng.uniform(0.3, 1.4)))
+    x = np.asarray(image, np.float32) / 255
+    x = np.clip(x, 0, 1) ** rng.uniform(0.65, 1.5)
+    x = x * rng.uniform(0.6, 1.3) * rng.normal(1, 0.07, 3).astype(np.float32) + rng.uniform(-0.06, 0.06)
+    h, w = x.shape[:2]  # Lichtverlauf quer übers Bild
+    gx, gy = rng.uniform(-0.35, 0.35, 2)
+    x *= 1 + (np.linspace(-1, 1, w)[None, :, None] * gx + np.linspace(-1, 1, h)[:, None, None] * gy)
+    x += rng.normal(0, rng.uniform(0, 0.03), x.shape)
+    image = Image.fromarray((np.clip(x, 0, 1) * 255).astype(np.uint8))
+    if rng.random() < 0.3:
+        buffer = io.BytesIO()
+        image.save(buffer, "JPEG", quality=int(rng.integers(45, 90)))
+        image = Image.open(buffer)
+    return image
+
+
+def heatmap(points, size, sigma):
+    grid = np.arange(size // STRIDE) * STRIDE + (STRIDE - 1) / 2
+    out = np.zeros((size // STRIDE, size // STRIDE), np.float32)
+    for x, y in points:
+        out = np.maximum(out, np.exp(-((grid[None] - x) ** 2 + (grid[:, None] - y) ** 2) / (2 * sigma**2)))
+    return out.astype(np.float32)
+
+
+def prepare(task, image, anchors, tips, size, rng=None):
+    """Ausschnitt fürs Modell. Mit rng zufällig verändert (Training), sonst neutral (Prüfung).
+
+    Liefert Bild, Zielpunkte in Pixeln und mm pro Pixel.
+    """
+    if task == "tips":
+        source = anchors
+        if rng is not None:  # Die Scheibe wird später auch nicht perfekt gefunden.
+            source = anchors + rng.normal(0, 0.8, (4, 2)) * np.linalg.norm(anchors[0] - anchors[2]) / 340
+        matrix = board_to_view(size) @ homography(source, ANCHORS)
+        view = warp(image, matrix, size)
+        return view, project(matrix, tips) if len(tips) else tips, 2 * VIEW_MM / size
+
+    center = anchors.mean(0)
+    span = np.linalg.norm(anchors - center, axis=1).mean() * 2  # Durchmesser Doppelring in Bildpixeln
+    share, shift, roll = 0.55, np.zeros(2), 0.0
+    if rng is not None:
+        share = rng.uniform(0.35, 0.72)
+        shift = rng.uniform(-1, 1, 2) * (0.95 - share * 1.3) / 2
+        roll = np.radians(rng.normal(0, 4))
+    s = share * size / span
+    c, n = np.cos(roll) * s, np.sin(roll) * s
+    target = (0.5 + shift) * size
+    matrix = np.array([[c, -n, target[0] - c * center[0] + n * center[1]],
+                       [n, c, target[1] - n * center[0] - c * center[1]], [0, 0, 1]])
+    fill = image.getpixel((2, 2))  # Rand in Wandfarbe auffüllen
+    return warp(image, matrix, size, fill), project(matrix, anchors), 340 / (span * s)
+
+
+def to_tensor(image):
+    return torch.from_numpy(np.asarray(image, np.float32).transpose(2, 0, 1) / 255 - 0.5)
+
+
+class DartDataset(torch.utils.data.Dataset):
+    def __init__(self, task, length, size=None, real=(), real_share=0.6, seed=0):
+        self.task, self.length, self.size = task, length, size or SIZES[task]
+        self.real, self.seed = list(real), seed
+        # Wenige eigene Bilder nicht zu oft wiederholen: Anteil wächst mit der Anzahl.
+        self.real_share = min(real_share, len(self.real) / 100)
+
+    def __len__(self):
+        return self.length
+
+    def __getitem__(self, index):
+        rng = np.random.default_rng((self.seed, index))
+        if rng.random() < self.real_share:
+            image, anchors, tips = load_real(self.real[rng.integers(len(self.real))])
+        else:
+            image, anchors, tips = synth.render(rng, 800) if self.task == "tips" else synth.render(rng, 560, (0.35, 1.0))
+        view, points, _ = prepare(self.task, image, anchors, tips, self.size, rng)
+        sigma = self.size / 200
+        groups = [[p] for p in points] if self.task == "board" else [points]
+        target = np.stack([heatmap(g, self.size, sigma) for g in groups])
+        return to_tensor(photometric(rng, view)), torch.from_numpy(target)

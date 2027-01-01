@@ -11,6 +11,8 @@ export interface Saved {
   history: FinishedGame[];
   /** Lage der Scheibe im Kamerabild. */
   calibration: SavedCalibration | null;
+  /** Selbstauslöser der Kamera. */
+  timer: boolean;
 }
 
 const defaults = (): Saved => ({
@@ -18,6 +20,7 @@ const defaults = (): Saved => ({
   lastConfig: { players: ['Spieler 1', 'Spieler 2'], startScore: 501, doubleOut: true, legsToWin: 1 },
   history: [],
   calibration: null,
+  timer: false,
 });
 
 export function load(): Saved {

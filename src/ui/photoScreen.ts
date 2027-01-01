@@ -14,6 +14,9 @@ export interface SavedCalibration {
 
 export interface PhotoOptions {
   calibration: SavedCalibration | null;
+  /** Selbstauslöser, damit das Stativ nach dem Antippen ausschwingen kann. */
+  timer: boolean;
+  onTimer(on: boolean): void;
   /** Beschriftung des Übernehmen-Knopfs. */
   submitLabel: string;
   /** Hinweis, solange noch kein Pfeil markiert ist (höchstens zwei Zeilen). */
@@ -24,8 +27,7 @@ export interface PhotoOptions {
   onClose(): void;
 }
 
-/** Zeit, in der das Stativ nach dem Antippen ausschwingt. */
-const SETTLE_SECONDS = 2;
+const TIMER_SECONDS = 2;
 const MAX_SIDE = 1920;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -58,6 +60,7 @@ async function storePhoto(frame: HTMLCanvasElement, editor: PhotoEditor): Promis
 
 export function photoScreen(options: PhotoOptions): HTMLElement {
   let saved = options.calibration;
+  let timer = options.timer;
   let stream: MediaStream | null = null;
   let closed = false;
   let notice = '';
@@ -80,7 +83,13 @@ export function photoScreen(options: PhotoOptions): HTMLElement {
     const message = h('p', { className: 'message', role: 'status' }, notice || 'Kamera wird geöffnet …');
     const shoot = h('button', { type: 'button', disabled: true }, 'Foto aufnehmen');
     const video = h('video', { muted: true, playsInline: true, autoplay: true, className: 'photo' });
-    root.replaceChildren(video, message, h('div', { className: 'actions two' }, cancelButton(), shoot));
+    const timerBox = h('input', { type: 'checkbox', checked: timer });
+    timerBox.addEventListener('change', () => {
+      timer = timerBox.checked;
+      options.onTimer(timer);
+    });
+    const timerRow = h('label', { className: 'check' }, timerBox, 'Selbstauslöser (fürs Stativ)');
+    root.replaceChildren(video, message, timerRow, h('div', { className: 'actions two' }, cancelButton(), shoot));
     try {
       if (!stream?.active) {
         const next = await openCamera();
@@ -98,7 +107,7 @@ export function photoScreen(options: PhotoOptions): HTMLElement {
     shoot.disabled = false;
     shoot.addEventListener('click', async () => {
       shoot.disabled = true;
-      for (let s = SETTLE_SECONDS; s > 0; s--) {
+      for (let s = timer ? TIMER_SECONDS : 0; s > 0; s--) {
         message.textContent = `Handy loslassen … Foto in ${s}`;
         await sleep(1000);
       }
@@ -131,7 +140,9 @@ export function photoScreen(options: PhotoOptions): HTMLElement {
       const aligning = editor.mode === 'align';
       const labels = editor.darts.map(({ hit }) => hit.label).join('  ');
       message.textContent = aligning
-        ? 'Zieh die vier Punkte auf den äußeren Draht des Doppelrings, genau zwischen die genannten Felder.'
+        ? known
+          ? 'Liegen die gelben Linien auf den Drähten? Sonst zieh die vier Punkte zurecht.'
+          : 'Zieh die vier Punkte auf den äußeren Draht des Doppelrings, genau zwischen die genannten Felder.'
         : labels || options.hint;
       undo.hidden = align.hidden = aligning;
       undo.disabled = editor.darts.length === 0;
@@ -172,7 +183,9 @@ export function photoScreen(options: PhotoOptions): HTMLElement {
       else close();
     });
 
-    editor.setMode(known ? 'darts' : 'align');
+    // Immer erst das ganze Foto zeigen: Der Ausschnitt der letzten Aufnahme passt nicht mehr,
+    // sobald sich das Handy bewegt hat.
+    editor.setMode('align');
     refresh();
     root.replaceChildren(
       editor.element,

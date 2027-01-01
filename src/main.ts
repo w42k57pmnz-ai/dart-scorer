@@ -83,12 +83,17 @@ function showImages(): void {
   );
 }
 
-function showPhoto(options: Omit<PhotoOptions, 'calibration' | 'onCalibration'>): void {
+function showPhoto(options: Omit<PhotoOptions, 'calibration' | 'onCalibration' | 'timer' | 'onTimer'>): void {
   keepAwake(true);
   show(
     photoScreen({
       ...options,
       calibration: data.calibration,
+      timer: data.timer,
+      onTimer(on) {
+        data.timer = on;
+        persist();
+      },
       onCalibration(calibration) {
         data.calibration = calibration;
         persist();

@@ -1,0 +1,141 @@
+"""Trainiert ein Modell.
+
+  python train.py board    findet die Scheibe (vier Ankerpunkte)
+  python train.py tips     findet die Pfeilspitzen in der entzerrten Draufsicht
+"""
+import argparse
+import csv
+import os
+import time
+
+import numpy as np
+import torch
+
+from darts import limits, synth
+from darts.dataset import (CHANNELS, SIZES, DartDataset, board_to_view, load_real, prepare, real_items, to_tensor)
+from darts.geometry import label_at, project
+from darts.model import PointNet, find_points, focal_loss
+
+
+def validation_samples(task, size, count):
+    """Eigene, nie trainierte Bilder; solange es zu wenige sind, künstliche."""
+    real = real_items(validation=True)
+    if len(real) >= 8:
+        raw, kind = (load_real(i) for i in real), f"{len(real)} eigene Bilder"
+    else:
+        raw = (synth.render(np.random.default_rng((999, i)), 900) for i in range(count))
+        kind = f"{count} künstliche Bilder"
+    return [prepare(task, *r, size) for r in raw], kind
+
+
+@torch.no_grad()
+def evaluate(model, task, samples, size, device):
+    model.eval()
+    errors, perfect, found, wanted, wrong = [], 0, 0, 0, 0
+    to_board = np.linalg.inv(board_to_view(size))
+    for image, points, mm in samples:
+        output = model(to_tensor(image)[None].to(device))[0]
+        if task == "board":
+            guess = [find_points(channel, 1, 0.0) for channel in output]
+            distance = [np.hypot(g[0][0] - x, g[0][1] - y) * mm for g, (x, y) in zip(guess, points)]
+            errors += distance
+            perfect += max(distance) < 4
+            continue
+        guess = np.array([p[:2] for p in find_points(output[0], 3)]).reshape(-1, 2)
+        free = list(range(len(guess)))
+        for point in points:
+            distance = [np.hypot(*(guess[i] - point)) * mm for i in free]
+            if distance and min(distance) < 8:
+                errors.append(min(distance))
+                free.pop(int(np.argmin(distance)))
+                found += 1
+        wanted += len(points)
+        wrong += len(free)
+        fields = [sorted(label_at(*p) for p in project(to_board, q)) if len(q) else [] for q in (guess, points)]
+        perfect += fields[0] == fields[1]
+    result = {"fehler_mm": float(np.median(errors)) if errors else float("nan"), "bilder_richtig": perfect / len(samples)}
+    if task == "tips":
+        result |= {"gefunden": found / max(1, wanted), "falsche": wrong / len(samples)}
+    return result
+
+
+def save(path, content):
+    """Erst daneben schreiben, dann ersetzen: Es gibt immer nur best.pt und last.pt."""
+    temporary = path.with_suffix(".tmp")
+    torch.save(content, temporary)
+    os.replace(temporary, path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("task", choices=SIZES)
+    parser.add_argument("--steps", type=int, default=20000)
+    parser.add_argument("--batch", type=int, default=12)
+    parser.add_argument("--size", type=int)
+    parser.add_argument("--workers", type=int, default=min(8, (os.cpu_count() or 2) - 2))
+    parser.add_argument("--every", type=int, default=1000, help="Prüfung alle n Schritte")
+    parser.add_argument("--val", type=int, default=100, help="Anzahl künstlicher Prüfbilder")
+    args = parser.parse_args()
+
+    size = args.size or SIZES[args.task]
+    if size % 32:
+        parser.error("--size muss durch 32 teilbar sein")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    limits.check()
+    folder = limits.RUNS / args.task
+    folder.mkdir(parents=True, exist_ok=True)
+
+    torch.manual_seed(0)
+    model = PointNet(CHANNELS[args.task]).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=1e-3)
+    schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, 2e-3, total_steps=args.steps, pct_start=0.1)
+    scaler = torch.cuda.amp.GradScaler(enabled=device == "cuda")
+    real = real_items(validation=False)
+    data = DartDataset(args.task, args.steps * args.batch, size, real)
+    loader = torch.utils.data.DataLoader(data, args.batch, num_workers=args.workers, pin_memory=device == "cuda")
+    samples, kind = validation_samples(args.task, size, args.val)
+    print(f"{args.task} auf {device}, {sum(p.numel() for p in model.parameters()) / 1e6:.1f} Mio. Parameter")
+    print(f"Training: {len(real)} eigene Bilder (Anteil {data.real_share:.0%}), Rest künstlich. Prüfung: {kind}.")
+
+    best, losses, start = -1.0, [], time.time()
+    with open(folder / "verlauf.csv", "w", newline="") as log:
+        writer = None
+        for step, (images, target) in enumerate(loader, 1):
+            model.train()
+            images, target = images.to(device, non_blocking=True), target.to(device, non_blocking=True)
+            with torch.autocast(device, enabled=device == "cuda"):
+                logits = model(images)
+            loss = focal_loss(logits, target)
+            optimizer.zero_grad(set_to_none=True)
+            scaler.scale(loss).backward()
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 5)
+            scaler.step(optimizer)
+            scaler.update()
+            schedule.step()
+            losses.append(loss.item())
+            if step % args.every and step != args.steps:
+                continue
+
+            limits.check()
+            result = evaluate(model, args.task, samples, size, device)
+            row = {"schritt": step, "verlust": float(np.mean(losses)), **result}
+            losses = []
+            writer = writer or csv.DictWriter(log, row)
+            if log.tell() == 0:
+                writer.writeheader()
+            writer.writerow(row)
+            log.flush()
+            print("  ".join(f"{k} {v:.3f}" if isinstance(v, float) else f"{k} {v}" for k, v in row.items()),
+                  f" {(time.time() - start) / 60:.1f} min", flush=True)
+            state = {"task": args.task, "size": size, "model": model.state_dict(), "result": row}
+            save(folder / "last.pt", state)
+            score = result["bilder_richtig"] - 0.001 * np.nan_to_num(result["fehler_mm"], nan=100)
+            if score > best:
+                best = score
+                save(folder / "best.pt", state)
+    print(f"Fertig. Bestes Modell: {folder / 'best.pt'}")
+
+
+if __name__ == "__main__":
+    main()

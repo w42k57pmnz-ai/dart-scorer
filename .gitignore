@@ -8,3 +8,4 @@ training/runs/
 
 # Lokale Claude-Einstellungen
 .claude/
+__pycache__/

@@ -1,0 +1,71 @@
+"""Kleines U-Net, das für jeden gesuchten Punkt eine Wahrscheinlichkeitskarte ausgibt."""
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+
+class Block(nn.Module):
+    def __init__(self, a, b, stride=1):
+        super().__init__()
+        self.conv1 = nn.Conv2d(a, b, 3, stride, 1, bias=False)
+        self.norm1 = nn.BatchNorm2d(b)
+        self.conv2 = nn.Conv2d(b, b, 3, 1, 1, bias=False)
+        self.norm2 = nn.BatchNorm2d(b)
+        self.skip = nn.Identity() if a == b and stride == 1 else nn.Conv2d(a, b, 1, stride, bias=False)
+
+    def forward(self, x):
+        y = F.relu(self.norm1(self.conv1(x)))
+        return F.relu(self.norm2(self.conv2(y)) + self.skip(x))
+
+
+class PointNet(nn.Module):
+    def __init__(self, outputs, widths=(24, 48, 80, 128, 192)):
+        super().__init__()
+        self.stem = nn.Conv2d(3, widths[0], 3, 2, 1)
+        self.first = Block(widths[0], widths[0])
+        self.down = nn.ModuleList(Block(a, b, 2) for a, b in zip(widths, widths[1:]))
+        self.middle = Block(widths[-1], widths[-1])
+        pairs = list(zip(widths[::-1], widths[-2::-1]))
+        self.reduce = nn.ModuleList(nn.Conv2d(a, b, 1) for a, b in pairs)
+        self.up = nn.ModuleList(Block(b, b) for _, b in pairs)
+        self.head = nn.Conv2d(widths[0], outputs, 1)
+        nn.init.constant_(self.head.bias, -4.0)
+
+    def forward(self, x):
+        x = self.first(F.relu(self.stem(x)))
+        skips = []
+        for down in self.down:
+            skips.append(x)
+            x = down(x)
+        x = self.middle(x)
+        for reduce, up in zip(self.reduce, self.up):
+            x = up(F.interpolate(reduce(x), scale_factor=2.0, mode="nearest") + skips.pop())
+        return self.head(x)
+
+
+def focal_loss(logits, target):
+    """Focal Loss für Punktkarten (wie bei CenterNet), gemittelt pro Punkt."""
+    logits = logits.float()
+    p = torch.sigmoid(logits).clamp(1e-5, 1 - 1e-5)
+    peak = target > 0.88  # Rasterpunkte direkt an der wahren Stelle
+    positive = (1 - p) ** 2 * torch.log(p) * peak
+    negative = (1 - target) ** 4 * p**2 * torch.log(1 - p) * ~peak
+    return -(positive.sum() + negative.sum()) / peak.sum().clamp(min=1)
+
+
+def find_points(logits, limit, threshold=0.3, radius=3):
+    """Spitzenwerte einer Karte (h, w) als Liste (x, y, Sicherheit) in Eingabepixeln."""
+    p = torch.sigmoid(logits.float())
+    top = F.max_pool2d(p[None, None], 2 * radius + 1, 1, radius)[0, 0]
+    ys, xs = torch.where((p == top) & (p >= threshold))
+    order = p[ys, xs].argsort(descending=True)[:limit]
+    found = []
+    for y, x in zip(ys[order].tolist(), xs[order].tolist()):
+        y0, x0 = max(0, y - 2), max(0, x - 2)
+        window = p[y0 : y + 3, x0 : x + 3]
+        gy = torch.arange(y0, y0 + window.shape[0], device=p.device)
+        gx = torch.arange(x0, x0 + window.shape[1], device=p.device)
+        total = window.sum()
+        cx, cy = (window.sum(0) * gx).sum() / total, (window.sum(1) * gy).sum() / total
+        found.append((float(cx) * 2 + 0.5, float(cy) * 2 + 0.5, float(p[y, x])))
+    return found
