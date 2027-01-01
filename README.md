@@ -4,7 +4,7 @@ Web-App (PWA) fürs iPhone: Dart-Zähler mit Checkout-Vorschlägen und später a
 
 ## Aufbau
 
-- `src/core/`: reine Logik (Scheibengeometrie, später Spielregeln und Checkouts), ohne Browser-Abhängigkeit
+- `src/core/`: reine Logik (Scheibengeometrie, Spielregeln, Checkouts, Statistik), ohne Browser-Abhängigkeit
 - `src/ui/`: Oberfläche und Gerätezugriff
 - `tests/`: Tests für die Logik
 - `.github/workflows/deploy.yml`: testet, baut und veröffentlicht bei jedem Push auf `main`
@@ -19,7 +19,8 @@ Web-App (PWA) fürs iPhone: Dart-Zähler mit Checkout-Vorschlägen und später a
 ## Fahrplan
 
 - [x] Grundgerüst, Scheibengeometrie, Geräte-Check
-- [ ] Phase 0: Spielzähler, Checkout-Vorschläge, Statistik, Sammelmodus für Trainingsbilder
+- [x] Phase 0a: Spielzähler, Checkout-Vorschläge, Statistik
+- [ ] Phase 0b: Sammelmodus für Trainingsbilder, Datensicherung (Export und Import)
 - [ ] Phase 1: automatische Scheibenerkennung mit Overlay
 - [ ] Phase 2: Training des Pfeilmodells
 - [ ] Phase 3: Wurfablauf, Nachfrage bei Unsicherheit, Nachtraining

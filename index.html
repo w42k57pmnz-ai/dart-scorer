@@ -12,17 +12,8 @@
     <title>Dart Scorer</title>
   </head>
   <body>
-    <main>
-      <h1>Dart Scorer</h1>
-      <p id="hit" class="hit" role="status">Tippe auf die Scheibe</p>
-      <div id="board"></div>
-      <section>
-        <h2>Geräte-Check</h2>
-        <p>Prüft, ob Kamera und KI-Beschleunigung auf diesem Gerät funktionieren. Es wird kein Bild gespeichert oder gesendet.</p>
-        <button id="check" type="button">Gerät prüfen</button>
-        <ul id="check-result" aria-live="polite"></ul>
-      </section>
-    </main>
+    <p id="save-error" class="error" role="alert" hidden>Dieses Gerät kann den Spielstand gerade nicht speichern.</p>
+    <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

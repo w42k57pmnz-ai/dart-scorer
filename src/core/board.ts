@@ -18,6 +18,8 @@ export const RADII = {
   doubleOuter: 170,
 } as const;
 
+export type Radii = { readonly [K in keyof typeof RADII]: number };
+
 export interface Hit {
   /** Feldzahl 1–20, 25 für Bull, 0 für daneben. */
   segment: number;
@@ -27,22 +29,44 @@ export interface Hit {
   label: string;
 }
 
-export function hitAt(x: number, y: number): Hit {
-  const r = Math.hypot(x, y);
-  if (r > RADII.doubleOuter) return { segment: 0, multiplier: 0, score: 0, label: 'MISS' };
-  if (r <= RADII.innerBull) return { segment: 25, multiplier: 2, score: 50, label: 'BULL' };
-  if (r <= RADII.outerBull) return { segment: 25, multiplier: 1, score: 25, label: '25' };
+export const MISS: Hit = { segment: 0, multiplier: 0, score: 0, label: 'MISS' };
+export const OUTER_BULL: Hit = { segment: 25, multiplier: 1, score: 25, label: '25' };
+export const BULL: Hit = { segment: 25, multiplier: 2, score: 50, label: 'BULL' };
 
-  // Winkel ab 12 Uhr im Uhrzeigersinn; jedes Feld ist 18° breit und um seine Mitte zentriert.
-  const degrees = (Math.atan2(x, y) * 180) / Math.PI;
-  const segment = SEGMENTS[Math.floor((degrees + 360 + 9) / 18) % 20];
-
-  const multiplier =
-    r >= RADII.doubleInner ? 2 : r >= RADII.tripleInner && r <= RADII.tripleOuter ? 3 : 1;
+function segmentHit(segment: number, multiplier: 1 | 2 | 3): Hit {
   return {
     segment,
     multiplier,
     score: segment * multiplier,
     label: `${{ 1: 'S', 2: 'D', 3: 'T' }[multiplier]}${segment}`,
   };
+}
+
+/** Alle möglichen Treffer (ohne Fehlwurf), nach Kurzform. */
+export const HITS: ReadonlyMap<string, Hit> = new Map(
+  [
+    ...SEGMENTS.flatMap((s) => ([1, 2, 3] as const).map((m) => segmentHit(s, m))),
+    OUTER_BULL,
+    BULL,
+  ].map((hit) => [hit.label, hit]),
+);
+
+export function hitFromLabel(label: string): Hit | undefined {
+  return label === MISS.label ? MISS : HITS.get(label);
+}
+
+/** `radii` erlaubt eine abweichend gezeichnete Scheibe, z. B. mit breiteren Ringen zum Antippen. */
+export function hitAt(x: number, y: number, radii: Radii = RADII): Hit {
+  const r = Math.hypot(x, y);
+  if (r > radii.doubleOuter) return MISS;
+  if (r <= radii.innerBull) return BULL;
+  if (r <= radii.outerBull) return OUTER_BULL;
+
+  // Winkel ab 12 Uhr im Uhrzeigersinn; jedes Feld ist 18° breit und um seine Mitte zentriert.
+  const degrees = (Math.atan2(x, y) * 180) / Math.PI;
+  const segment = SEGMENTS[Math.floor((degrees + 360 + 9) / 18) % 20];
+
+  const multiplier =
+    r >= radii.doubleInner ? 2 : r >= radii.tripleInner && r <= radii.tripleOuter ? 3 : 1;
+  return segmentHit(segment, multiplier);
 }
