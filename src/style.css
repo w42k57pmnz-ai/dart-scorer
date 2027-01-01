@@ -126,6 +126,7 @@ th[scope='col'] { max-width: 8rem; overflow: hidden; text-overflow: ellipsis; wh
 .actions button { min-height: 3.25rem; padding: 0 0.25rem; }
 
 .actions.two { grid-template-columns: 1fr 1fr; }
+.actions .wide { grid-column: 1 / -1; }
 
 /* Kamera und Foto */
 .camera {

@@ -147,7 +147,6 @@ def _sample_tips(rng, tight):
 def _draw_darts(rng, image, camera, tips):
     """Zeichnet die Pfeile und liefert, welcher Pfeil an welchem Pixel sichtbar ist (0 = keiner)."""
     scale = image.width
-    light = rng.normal(0, 0.5, 2)
     body = [tuple(rng.integers(40, 230, 3).tolist()) for _ in range(3)]
     flight = tuple(rng.integers(0, 256, 3).tolist())
     full = np.cumsum([rng.uniform(28, 42), rng.uniform(38, 55), rng.uniform(25, 50), rng.uniform(30, 42)])
@@ -161,16 +160,22 @@ def _draw_darts(rng, image, camera, tips):
         depth = rng.uniform(4, 22)
         darts.append((np.array([x, y, 0.0]), axis, rng.uniform(0, np.pi / 2), number, full - depth))
 
-    shadow = Image.new("L", image.size)
-    pen = ImageDraw.Draw(shadow)
-    for tip, axis, _, _, lengths in darts:
-        for a, b, w in ((0, lengths[2], 5), (lengths[2], lengths[3], 26)):
-            ends = [(tip + axis * s) * [1, 1, 0] + np.array([*light, 0]) * s * axis[2] for s in (a, b)]
-            p = _view(camera, ends)
-            unit = np.linalg.norm(np.diff(_view(camera, [ends[0], ends[0] + [1, 0, 0]]), axis=0))
-            pen.line([tuple(v) for v in p], fill=255, width=max(1, int(w * unit)))
-    shadow = shadow.filter(ImageFilter.GaussianBlur(scale * rng.uniform(0.001, 0.006)))
-    image.paste((0, 0, 0), (0, 0), shadow.point(lambda v, k=rng.uniform(0.15, 0.6): int(v * k)))
+    # Jede Lampe wirft einen eigenen Schatten. Er beginnt am Einstich und kann lang und scharf sein
+    # wie ein zweiter Pfeil. Im Ziel kommt er nicht vor, damit das Modell ihn zu ignorieren lernt.
+    for _ in range(rng.choice([1, 1, 2, 3])):
+        light = rng.normal(0, rng.choice([0.4, 1.3]), 2)
+        shadow = Image.new("L", image.size)
+        pen = ImageDraw.Draw(shadow)
+        for tip, axis, _, _, lengths in darts:
+            start = 0.0
+            for end, width in zip(lengths, (*widths, rng.uniform(8, 30))):
+                ends = [(tip + axis * s) * [1, 1, 0] + np.array([*light, 0]) * s * axis[2] for s in (start, end)]
+                p = _view(camera, ends)
+                unit = np.linalg.norm(np.diff(_view(camera, [ends[0], ends[0] + [1, 0, 0]]), axis=0))
+                pen.line([tuple(v) for v in p], fill=255, width=max(1, int(width * unit)))
+                start = end
+        shadow = shadow.filter(ImageFilter.GaussianBlur(scale * rng.uniform(0.0003, 0.005)))
+        image.paste((0, 0, 0), (0, 0), shadow.point(lambda v, k=rng.uniform(0.2, 0.75): int(v * k)))
 
     pen = ImageDraw.Draw(image)
     visible = Image.new("L", image.size)

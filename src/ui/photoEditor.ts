@@ -31,7 +31,7 @@ const LOUPE_ZOOM = 3.5;
 /** Zeigt ein Foto, auf dem sich die Scheibe ausrichten und Pfeilspitzen markieren lassen. */
 export class PhotoEditor {
   readonly element = h('canvas', { className: 'photo' });
-  readonly calibration: Calibration;
+  calibration: Calibration;
   mode: EditorMode = 'darts';
   private points: Point[] = [];
   private mapping: BoardMapping | null;
@@ -62,6 +62,12 @@ export class PhotoEditor {
 
   setMode(mode: EditorMode): void {
     this.mode = mode;
+    this.draw();
+  }
+
+  setCalibration(calibration: Calibration): void {
+    this.calibration = calibration.map((p) => ({ ...p }));
+    this.mapping = boardMapping(this.calibration);
     this.draw();
   }
 

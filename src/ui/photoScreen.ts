@@ -3,6 +3,7 @@ import { boardMapping, defaultCalibration, type Calibration } from '../core/cali
 import { addImage } from '../imageStore';
 import { cameraErrorText, closeCamera, openCamera } from './camera';
 import { h } from './dom';
+import { findBoard } from './findBoard';
 import { PhotoEditor } from './photoEditor';
 
 /** Zuletzt benutzte Ausrichtung samt Bildgröße, für die sie gilt. */
@@ -29,6 +30,8 @@ export interface PhotoOptions {
 
 const TIMER_SECONDS = 2;
 const MAX_SIDE = 1920;
+/** Ab dieser Übereinstimmung geht es ohne Nachfrage gleich zu den Pfeilen. */
+const SURE_SCORE = 0.6;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -119,31 +122,40 @@ export function photoScreen(options: PhotoOptions): HTMLElement {
   }
 
   function showEditor(frame: HTMLCanvasElement): void {
+    const found = findBoard(frame);
     const known = saved?.width === frame.width && saved.height === frame.height ? saved.points : null;
     const message = h('p', { className: 'message', role: 'status' });
     const undo = h('button', { type: 'button', className: 'secondary' }, 'Punkt entfernen');
+    const auto = h('button', { type: 'button', className: 'secondary wide' }, 'Automatisch ausrichten');
     const align = h('button', { type: 'button', className: 'secondary' }, 'Scheibe ausrichten');
     const retake = h('button', { type: 'button', className: 'secondary' }, 'Neues Foto');
     const submit = h('button', { type: 'button' });
     const editor = new PhotoEditor({
       frame,
-      calibration: known ?? defaultCalibration(frame.width, frame.height),
+      calibration: found?.calibration ?? known ?? defaultCalibration(frame.width, frame.height),
       onChange: refresh,
     });
+    let alignText = found
+      ? 'Scheibe gefunden. Liegen die gelben Linien auf den Drähten?'
+      : 'Scheibe nicht erkannt. Zieh die vier Punkte grob auf den Doppelring, dann automatisch ausrichten.';
     const leave = () => {
       editor.destroy();
       // Gibt den Speicher des 4K-Fotos sofort frei, statt auf das Aufräumen zu warten.
       frame.width = frame.height = 0;
     };
 
+    function keepCalibration(): void {
+      saved = { width: frame.width, height: frame.height, points: editor.calibration.map((p) => ({ ...p })) };
+      options.onCalibration(saved);
+    }
+
     function refresh(): void {
       const aligning = editor.mode === 'align';
       const labels = editor.darts.map(({ hit }) => hit.label).join('  ');
       message.textContent = aligning
-        ? known
-          ? 'Liegen die gelben Linien auf den Drähten? Sonst zieh die vier Punkte zurecht.'
-          : 'Zieh die vier Punkte auf den äußeren Draht des Doppelrings, genau zwischen die genannten Felder.'
+        ? alignText
         : labels || options.hint;
+      auto.hidden = !aligning;
       undo.hidden = align.hidden = aligning;
       undo.disabled = editor.darts.length === 0;
       submit.textContent = aligning ? 'Linien passen' : options.submitLabel;
@@ -154,7 +166,16 @@ export function photoScreen(options: PhotoOptions): HTMLElement {
       editor.removeLast();
       refresh();
     });
+    auto.addEventListener('click', () => {
+      const snapped = findBoard(frame, editor.calibration);
+      if (snapped) editor.setCalibration(snapped.calibration);
+      alignText = snapped
+        ? 'Ausgerichtet. Liegen die gelben Linien auf den Drähten?'
+        : 'Keine Ringe gefunden. Zieh die Punkte genau auf den äußeren Draht des Doppelrings.';
+      refresh();
+    });
     align.addEventListener('click', () => {
+      alignText = 'Zieh die vier Punkte grob an ihren Platz, dann automatisch ausrichten.';
       editor.setMode('align');
       refresh();
     });
@@ -164,8 +185,7 @@ export function photoScreen(options: PhotoOptions): HTMLElement {
     });
     submit.addEventListener('click', async () => {
       if (editor.mode === 'align') {
-        saved = { width: frame.width, height: frame.height, points: editor.calibration.map((p) => ({ ...p })) };
-        options.onCalibration(saved);
+        keepCalibration();
         editor.setMode('darts');
         return refresh();
       }
@@ -183,14 +203,15 @@ export function photoScreen(options: PhotoOptions): HTMLElement {
       else close();
     });
 
-    // Immer erst das ganze Foto zeigen: Der Ausschnitt der letzten Aufnahme passt nicht mehr,
-    // sobald sich das Handy bewegt hat.
-    editor.setMode('align');
+    // Nur bei sicher erkannter Scheibe gleich zu den Pfeilen, sonst das ganze Foto prüfen lassen:
+    // Die letzte Ausrichtung passt nicht mehr, sobald sich das Handy bewegt hat.
+    if (found && found.score >= SURE_SCORE) keepCalibration();
+    else editor.setMode('align');
     refresh();
     root.replaceChildren(
       editor.element,
       message,
-      h('div', { className: 'actions two' }, undo, align, retake, submit),
+      h('div', { className: 'actions two' }, auto, undo, align, retake, submit),
     );
   }
 
