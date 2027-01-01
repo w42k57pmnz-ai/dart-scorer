@@ -144,11 +144,47 @@ def _sample_tips(rng, tight):
     return np.array(tips).reshape(-1, 2)
 
 
+# Umriss halber Flights: (Anteil der Länge, Anteil der Breite)
+FLIGHTS = (
+    ((0, 0.05), (0.35, 1), (0.85, 1), (1, 0.75), (1, 0)),
+    ((0, 0.05), (0.3, 0.75), (0.6, 1), (0.9, 0.9), (1, 0.3)),
+    ((0, 0.05), (0.5, 0.65), (1, 0.7), (1, 0)),
+    ((0, 0.05), (0.2, 0.9), (0.95, 1), (1, 0.85), (1, 0)),
+)
+
+
+def _tube(pen, marker, number, camera, tip, axis, span, widths, color, glare):
+    """Rundes Teilstück eines Pfeils: Längsstreifen, die zum Rand hin dunkler werden."""
+    a, b = _view(camera, [tip + axis * span[0], tip + axis * span[1]])
+    unit = np.linalg.norm(np.diff(_view(camera, [tip + axis * span[0], tip + axis * span[0] + [1, 0, 0]]), axis=0))
+    along = b - a
+    length = np.linalg.norm(along)
+    # Zeigt der Pfeil fast zur Kamera, ist das Stück kaum länger als breit.
+    normal = np.array([-along[1], along[0]]) / length if length > 1e-6 else np.array([1.0, 0.0])
+    start, end = (normal * max(0.7, w * unit / 2) for w in widths)
+    whole = [tuple(v) for v in (a - start, b - end, b + end, a + start)]
+    marker.polygon(whole, fill=number)
+    pen.polygon(whole, fill=tuple(int(min(255, c * 0.45)) for c in color))
+    for left, right in ((-0.75, -0.35), (-0.35, 0.05), (0.05, 0.45), (0.45, 0.8)):
+        shade = 0.55 + 0.85 * np.exp(-(((left + right) / 2 - glare) ** 2) / 0.12)
+        strip = [tuple(v) for v in (a + start * left, b + end * left, b + end * right, a + start * right)]
+        pen.polygon(strip, fill=tuple(int(min(255, c * shade)) for c in color))
+
+
 def _draw_darts(rng, image, camera, tips):
     """Zeichnet die Pfeile und liefert, welcher Pfeil an welchem Pixel sichtbar ist (0 = keiner)."""
     scale = image.width
-    body = [tuple(rng.integers(40, 230, 3).tolist()) for _ in range(3)]
-    flight = tuple(rng.integers(0, 256, 3).tolist())
+    def metal(low, high):
+        return tuple(np.clip(rng.uniform(low, high) + rng.normal(0, 8, 3), 0, 255).tolist())
+
+    def paint():
+        return tuple(rng.integers(10, 245, 3).tolist())
+
+    # Meist Stahlspitze und Metall-Barrel, Schaft und Flight in allen Farben, oft schwarz.
+    body = [metal(15, 150), metal(70, 200) if rng.random() < 0.75 else paint(), paint()]
+    flight = metal(8, 50) if rng.random() < 0.45 else paint()
+    outline_shape = FLIGHTS[rng.integers(len(FLIGHTS))]
+    wing, grooves, groove_depth, glare = rng.uniform(14, 21), rng.integers(6, 22), rng.uniform(0, 0.7), rng.uniform(-0.6, 0.6)
     full = np.cumsum([rng.uniform(28, 42), rng.uniform(38, 55), rng.uniform(25, 50), rng.uniform(30, 42)])
     widths = (2.2, rng.uniform(5.5, 8), rng.uniform(3, 5.5))
     lean = rng.normal(0, 0.12, 2)
@@ -183,24 +219,26 @@ def _draw_darts(rng, image, camera, tips):
     # Weiter entfernte Pfeile zuerst, damit nähere sie verdecken.
     position = -np.linalg.inv(camera[:, :3]) @ camera[:, 3]
     for tip, axis, turn, number, lengths in sorted(darts, key=lambda d: -np.linalg.norm(d[0] + d[1] * 80 - position)):
-        start = 0.0
-        for end, width, color in zip(lengths[:3], widths, body):
-            p = _view(camera, [tip + axis * start, tip + axis * end])
-            unit = np.linalg.norm(np.diff(_view(camera, [tip + axis * start, tip + axis * start + [1, 0, 0]]), axis=0))
-            pen.line([tuple(v) for v in p], fill=color, width=max(1, round(width * unit)))
-            marker.line([tuple(v) for v in p], fill=number, width=max(1, round(width * unit)))
-            light_edge = tuple(min(255, c + 60) for c in color)
-            pen.line([tuple(v) for v in p], fill=light_edge, width=max(1, round(width * unit * 0.25)))
-            start = end
+        nose = lengths[0] + 7  # Der Barrel läuft vorne kegelförmig zu.
+        parts = [(0.0, lengths[0], 1.3, widths[0], body[0]), (lengths[0], nose, widths[0], widths[1], body[1])]
+        edges = np.linspace(nose, lengths[1], grooves + 1)
+        for i, (start, end) in enumerate(zip(edges, edges[1:])):
+            shade = 1 + groove_depth * (i % 2 - 0.5)
+            parts.append((start, end, widths[1], widths[1], tuple(c * shade for c in body[1])))
+        parts.append((lengths[1], lengths[2], widths[2], widths[2] * 0.9, body[2]))
+        for start, end, from_width, to_width, color in parts:
+            _tube(pen, marker, number, camera, tip, axis, (start, end), (from_width, to_width), color, glare)
         side = np.cross(axis, [np.cos(turn), np.sin(turn), 0])
         side /= np.linalg.norm(side)
         for s in (side, np.cross(axis, side)):
-            root, tail = tip + axis * lengths[2], tip + axis * lengths[3]
-            shape = [root, root + axis * 10 + s * 18, tail + s * 16, tail - s * 16, root + axis * 10 - s * 18]
-            shade = rng.uniform(0.6, 1.1)
+            root, length = tip + axis * lengths[2], lengths[3] - lengths[2]
+            half = [(along * length, across * wing) for along, across in outline_shape]
+            shape = [root + axis * u + s * v for u, v in half] + [root + axis * u - s * v for u, v in half[::-1]]
+            shade = rng.uniform(0.6, 1.3)
             outline = [tuple(v) for v in _view(camera, shape)]
             pen.polygon(outline, fill=tuple(int(min(255, c * shade)) for c in flight))
             marker.polygon(outline, fill=number)
+            pen.line([tuple(v) for v in _view(camera, [root, root + axis * length])], fill=tuple(int(c * 0.6) for c in flight), width=2)
     return visible
 
 

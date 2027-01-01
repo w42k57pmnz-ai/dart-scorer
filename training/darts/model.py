@@ -1,7 +1,11 @@
 """Kleines U-Net, das für jeden gesuchten Punkt eine Wahrscheinlichkeitskarte ausgibt."""
+import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
+
+
+MIN_GAP_MM = 2.5  # dichter können zwei Spitzen kaum stecken
 
 
 class Block(nn.Module):
@@ -73,7 +77,11 @@ def find_tips(logits, mm, vote_scale, limit=3, use_votes=True):
     Sichtbare Spitzen kommen aus der Punktkarte. Zeigen genügend Pfeilpixel gemeinsam auf eine
     Stelle ohne gefundene Spitze, ist diese verdeckt und wird aus den Stimmen geschätzt.
     """
-    found = [(*p, False) for p in find_points(logits[0], limit)]
+    # Schmale Spitzenwerte und kleiner Mindestabstand, damit dicht steckende Pfeile getrennt bleiben.
+    found = []
+    for x, y, sure in find_points(logits[0], 12, radius=1):
+        if len(found) < limit and all(np.hypot(x - f[0], y - f[1]) * mm > MIN_GAP_MM for f in found):
+            found.append((x, y, sure, False))
     if not use_votes:
         return found
     size = logits.shape[-1] * 2
@@ -110,8 +118,9 @@ def find_points(logits, limit, threshold=0.3, radius=3):
     order = p[ys, xs].argsort(descending=True)[:limit]
     found = []
     for y, x in zip(ys[order].tolist(), xs[order].tolist()):
-        y0, x0 = max(0, y - 2), max(0, x - 2)
-        window = p[y0 : y + 3, x0 : x + 3]
+        reach = min(2, radius)
+        y0, x0 = max(0, y - reach), max(0, x - reach)
+        window = p[y0 : y + reach + 1, x0 : x + reach + 1]
         gy = torch.arange(y0, y0 + window.shape[0], device=p.device)
         gx = torch.arange(x0, x0 + window.shape[1], device=p.device)
         total = window.sum()

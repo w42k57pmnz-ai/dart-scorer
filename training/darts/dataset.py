@@ -100,7 +100,23 @@ def votes(visible, points, size):
     return np.concatenate([(number > 0)[None].astype(np.float32), way])
 
 
-def prepare(task, image, anchors, tips, visible, size, rng=None):
+def same_pattern(rng):
+    """Drehung um Vielfache von 36° und Spiegelung: Das Muster der Felder bleibt dabei gleich."""
+    a = np.radians(36 * rng.integers(-5, 5))
+    turn = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+    turn[:, 0] *= rng.choice([-1, 1])
+    return turn
+
+
+def loose_pose(rng):
+    """Freie Drehung, Größe und Verschiebung, damit sich das Modell keine Stellen merkt."""
+    a = np.radians(rng.uniform(-180, 180) if rng.random() < 0.5 else rng.normal(0, 3))
+    s = rng.uniform(0.85, 1.15)
+    x, y = rng.normal(0, 10, 2)
+    return np.array([[s * np.cos(a), -s * np.sin(a), x], [s * np.sin(a), s * np.cos(a), y], [0, 0, 1]])
+
+
+def prepare(task, image, anchors, tips, visible, size, rng=None, pose=None):
     """Ausschnitt fürs Modell. Mit rng zufällig verändert (Training), sonst neutral (Prüfung).
 
     Liefert Bild, Zielpunkte in Pixeln, Karte der sichtbaren Pfeile und mm pro Pixel.
@@ -111,10 +127,7 @@ def prepare(task, image, anchors, tips, visible, size, rng=None):
             source = anchors + rng.normal(0, 0.8, (4, 2)) * np.linalg.norm(anchors[0] - anchors[2]) / 340
         turn = np.eye(3)
         if rng is not None:
-            # Um 36° gedreht oder gespiegelt ist das Scheibenmuster gleich: mehr Vielfalt aus wenigen Fotos.
-            a = np.radians(36 * rng.integers(-2, 3))
-            turn[:2, :2] = [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]
-            turn[:, 0] *= rng.choice([-1, 1])
+            turn = (loose_pose(rng) if pose is None else pose) @ same_pattern(rng)
         matrix = board_to_view(size) @ turn @ homography(source, ANCHORS)
         view = warp(image, matrix, size)
         if visible is not None:
@@ -141,24 +154,65 @@ def to_tensor(image):
     return torch.from_numpy(np.asarray(image, np.float32).transpose(2, 0, 1) / 255 - 0.5)
 
 
+def splice(rng, size, first, second):
+    """Setzt zwei entzerrte Fotos entlang einer Linie zusammen: neue Würfe aus vorhandenen Bildern."""
+    (a, tips_a, _, mm), (b, tips_b, _, _) = first, second
+    both = np.concatenate([tips_a, tips_b])
+    for _ in range(20):
+        angle = rng.uniform(0, 2 * np.pi)
+        normal = np.array([np.cos(angle), np.sin(angle)])
+        offset = normal @ (size / 2 + rng.normal(0, 60, 2) / mm)
+        if len(both) == 0 or np.abs(both @ normal - offset).min() * mm > 8:
+            break
+    else:
+        return first
+    grid = np.arange(size)
+    side = grid[None] * normal[0] + grid[:, None] * normal[1] - offset
+    mask = Image.fromarray((np.clip(side / rng.uniform(1, 12) + 0.5, 0, 1) * 255).astype(np.uint8))
+    tips = np.concatenate([tips_a[tips_a @ normal > offset], tips_b[tips_b @ normal < offset]])
+    return Image.composite(a, b, mask), tips, None, mm
+
+
 class DartDataset(torch.utils.data.Dataset):
     def __init__(self, task, length, size=None, real=(), real_share=0.6, seed=0):
         self.task, self.length, self.size = task, length, size or SIZES[task]
         self.real, self.seed = list(real), seed
         # Wenige eigene Bilder nicht zu oft wiederholen: Anteil wächst mit der Anzahl.
-        self.real_share = min(real_share, len(self.real) / 100)
+        self.real_share = min(real_share, len(self.real) / (100 if self.task == "board" else 40))
+        self.recent = []  # zuletzt gerenderte Szenen zum Wiederverwenden
 
     def __len__(self):
         return self.length
 
+    def scene(self, rng):
+        """Rendern ist das Langsamste. Jede Szene wird deshalb mehrfach in anderer Lage benutzt."""
+        if len(self.recent) >= 16 and rng.random() < 0.6:
+            return self.recent[rng.integers(len(self.recent))]
+        if self.task == "tips":
+            sample = synth.render(rng, 800, tight=rng.random() < 0.3)
+        else:
+            sample = synth.render(rng, 560, (0.35, 1.0))
+        self.recent = [*self.recent[-31:], sample]
+        return sample
+
     def __getitem__(self, index):
         rng = np.random.default_rng((self.seed, index))
         if rng.random() < self.real_share:
-            sample = load_real(self.real[rng.integers(len(self.real))])
+            def pick():
+                return load_real(self.real[rng.integers(len(self.real))])
+
+            if self.task == "tips":
+                pose = loose_pose(rng)
+                sample = prepare("tips", *pick(), self.size, rng, pose)
+                if rng.random() < 0.6:
+                    sample = splice(rng, self.size, sample, prepare("tips", *pick(), self.size, rng, pose))
+                view, points, visible, _ = sample
+            else:
+                view, points, visible, _ = prepare("board", *pick(), self.size, rng)
         else:
-            sample = synth.render(rng, 800) if self.task == "tips" else synth.render(rng, 560, (0.35, 1.0))
-        view, points, visible, _ = prepare(self.task, *sample, self.size, rng)
-        sigma = self.size / 200
+            view, points, visible, _ = prepare(self.task, *self.scene(rng), self.size, rng)
+        # Schmaler Zielfleck bei den Pfeilen (1,2 mm), sonst verschmelzen Nachbarn.
+        sigma = self.size / 200 if self.task == "board" else 1.2 * self.size / (2 * VIEW_MM)
         groups = [[p] for p in points] if self.task == "board" else [points]
         target = np.stack([heatmap(g, self.size, sigma) for g in groups])
         if self.task == "tips":

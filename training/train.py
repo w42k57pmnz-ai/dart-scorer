@@ -4,6 +4,7 @@
   python train.py tips     findet die Pfeilspitzen in der entzerrten Draufsicht
 """
 import argparse
+import copy
 import csv
 import os
 import time
@@ -95,6 +96,8 @@ def main():
 
     torch.manual_seed(0)
     model = PointNet(CHANNELS[args.task]).to(device)
+    # Gleitender Mittelwert der Gewichte: ruhigeres und meist besseres Ergebnis.
+    smooth = copy.deepcopy(model).requires_grad_(False)
     optimizer = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=1e-3)
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, 2e-3, total_steps=args.steps, pct_start=0.1)
     scaler = torch.cuda.amp.GradScaler(enabled=device == "cuda")
@@ -122,12 +125,16 @@ def main():
             scaler.step(optimizer)
             scaler.update()
             schedule.step()
+            with torch.no_grad():
+                keep = min(0.998, step / (step + 20))
+                for s, m in zip(smooth.state_dict().values(), model.state_dict().values()):
+                    s.copy_(torch.lerp(m, s, keep) if s.is_floating_point() else m)
             losses.append(loss.item())
             if step % args.every and step != args.steps:
                 continue
 
             limits.check()
-            results = {name: evaluate(model, args.task, s, size, device) for name, s in sets.items()}
+            results = {name: evaluate(smooth, args.task, s, size, device) for name, s in sets.items()}
             result = {name + k: v for name, r in results.items() for k, v in r.items()}
             row = {"schritt": step, "verlust": float(np.mean(losses)), **result}
             losses = []
@@ -138,10 +145,10 @@ def main():
             log.flush()
             print("  ".join(f"{k} {v:.3f}" if isinstance(v, float) else f"{k} {v}" for k, v in row.items()),
                   f" {(time.time() - start) / 60:.1f} min", flush=True)
-            state = {"task": args.task, "size": size, "model": model.state_dict(), "result": row}
+            state = {"task": args.task, "size": size, "model": smooth.state_dict(), "result": row}
             save(folder / "last.pt", state)
-            score = np.mean([r["bilder_richtig"] - 0.001 * np.nan_to_num(r["fehler_mm"], nan=100)
-                             for r in results.values()])
+            # Nur künstliche Bilder entscheiden, sonst wären die eigenen Prüffotos kein ehrlicher Test mehr.
+            score = results[""]["bilder_richtig"] - 0.001 * np.nan_to_num(results[""]["fehler_mm"], nan=100)
             if score > best:
                 best = score
                 save(folder / "best.pt", state)
