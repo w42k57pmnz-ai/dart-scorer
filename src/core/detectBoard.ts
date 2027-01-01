@@ -247,6 +247,20 @@ function searchRings(map: ColorMap, signed: ColorMap): Calibration[] {
 
 const size = (c: Calibration) => Math.hypot(c[0].x - c[2].x, c[0].y - c[2].y);
 
+/** Dieselbe Scheibe perspektivisch in acht Richtungen gekippt: eine Seite näher, die andere ferner. */
+function tilted(start: Calibration): Calibration[] {
+  const cx = start.reduce((sum, p) => sum + p.x, 0) / 4;
+  const cy = start.reduce((sum, p) => sum + p.y, 0) / 4;
+  const radius = size(start) / 2;
+  return Array.from({ length: 8 }, (_, i) => {
+    const [c, n] = [Math.cos((i * Math.PI) / 4), Math.sin((i * Math.PI) / 4)];
+    return start.map(({ x, y }) => {
+      const w = 1 + (0.15 * ((x - cx) * c + (y - cy) * n)) / radius;
+      return { x: cx + (x - cx) / w, y: cy + (y - cy) / w };
+    });
+  });
+}
+
 /** Verschiebt eine ungefähre Ausrichtung auf die nächstgelegenen Ringe. */
 function snapOn(levels: ColorMap[], start: Calibration): Detection {
   const pixelsPerMm = size(start) / 340;
@@ -271,11 +285,15 @@ export function detectBoard(pixels: Pixels): Detection | null {
   while (strength.scale < levels.at(-1)!.scale) strength = half(strength);
 
   let best: Detection | null = null;
-  for (const start of searchRings(strength, levels.at(-1)!)) {
+  const attempt = (start: Calibration): boolean => {
     const found = snapOn(levels, start);
     if (!best || found.score > best.score) best = found;
-    if (best.score > 0.75) break;
-  }
+    return best.score > 0.75;
+  };
+  const starts = searchRings(strength, levels.at(-1)!);
+  // Erst ohne Perspektive; nah und schräg aufgenommene Fotos brauchen eine gekippte Vorgabe.
+  if (!starts.some(attempt)) starts.slice(0, 3).some((start) => tilted(start).some(attempt));
+  best = best as Detection | null;
   return best && best.score >= MIN_SCORE ? best : null;
 }
 

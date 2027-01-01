@@ -26,11 +26,14 @@ def board_to_view(size):
 
 
 def real_items(validation):
-    """Eigene Bilder; rund 15 % bleiben fest für die Prüfung reserviert."""
+    """Eigene Bilder; rund 15 % bleiben fest für die Prüfung reserviert.
+
+    Steht "validation" im Etikett, gilt das. So landen Fotos desselben Wurfs nicht auf beiden Seiten.
+    """
     items = []
     for path in sorted((DATA / "labels").glob("*.json")):
         item = json.loads(path.read_text("utf-8"))
-        if (zlib.crc32(item["id"].encode()) % 100 < 15) == validation:
+        if item.get("validation", zlib.crc32(item["id"].encode()) % 100 < 15) == validation:
             items.append(item)
     return items
 
@@ -106,7 +109,13 @@ def prepare(task, image, anchors, tips, visible, size, rng=None):
         source = anchors
         if rng is not None:  # Die Scheibe wird später auch nicht perfekt gefunden.
             source = anchors + rng.normal(0, 0.8, (4, 2)) * np.linalg.norm(anchors[0] - anchors[2]) / 340
-        matrix = board_to_view(size) @ homography(source, ANCHORS)
+        turn = np.eye(3)
+        if rng is not None:
+            # Um 36° gedreht oder gespiegelt ist das Scheibenmuster gleich: mehr Vielfalt aus wenigen Fotos.
+            a = np.radians(36 * rng.integers(-2, 3))
+            turn[:2, :2] = [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]
+            turn[:, 0] *= rng.choice([-1, 1])
+        matrix = board_to_view(size) @ turn @ homography(source, ANCHORS)
         view = warp(image, matrix, size)
         if visible is not None:
             visible = warp(visible, matrix, size, 0, exact=True)

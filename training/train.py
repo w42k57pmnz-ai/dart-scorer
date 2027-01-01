@@ -18,14 +18,11 @@ from darts.model import PointNet, find_points, find_tips, focal_loss, tips_loss
 
 
 def validation_samples(task, size, count):
-    """Eigene, nie trainierte Bilder; solange es zu wenige sind, künstliche."""
-    real = real_items(validation=True)
-    if len(real) >= 8:
-        raw, kind = (load_real(i) for i in real), f"{len(real)} eigene Bilder"
-    else:
-        raw = (synth.render(np.random.default_rng((999, i)), 800, tight=i % 2 == 1) for i in range(count))
-        kind = f"{count} künstliche Bilder, die Hälfte mit eng steckenden Pfeilen"
-    return [prepare(task, *r, size) for r in raw], kind
+    """Nie trainierte Bilder: künstliche (die Hälfte mit eng steckenden Pfeilen) und eigene Fotos."""
+    made = (synth.render(np.random.default_rng((999, i)), 800, tight=i % 2 == 1) for i in range(count))
+    sets = {"": [prepare(task, *r, size) for r in made]}
+    real = [prepare(task, *load_real(i), size) for i in real_items(validation=True)]
+    return sets | ({"echt_": real} if real else {})
 
 
 @torch.no_grad()
@@ -104,9 +101,10 @@ def main():
     real = real_items(validation=False)
     data = DartDataset(args.task, args.steps * args.batch, size, real)
     loader = torch.utils.data.DataLoader(data, args.batch, num_workers=args.workers, pin_memory=device == "cuda")
-    samples, kind = validation_samples(args.task, size, args.val)
+    sets = validation_samples(args.task, size, args.val)
     print(f"{args.task} auf {device}, {sum(p.numel() for p in model.parameters()) / 1e6:.1f} Mio. Parameter")
-    print(f"Training: {len(real)} eigene Bilder (Anteil {data.real_share:.0%}), Rest künstlich. Prüfung: {kind}.")
+    print(f"Training: {len(real)} eigene Bilder (Anteil {data.real_share:.0%}), Rest künstlich. "
+          f"Prüfung: {' + '.join(str(len(s)) for s in sets.values())} Bilder (künstlich + eigene).", flush=True)
 
     best, losses, start = -1.0, [], time.time()
     with open(folder / "verlauf.csv", "w", newline="") as log:
@@ -129,7 +127,8 @@ def main():
                 continue
 
             limits.check()
-            result = evaluate(model, args.task, samples, size, device)
+            results = {name: evaluate(model, args.task, s, size, device) for name, s in sets.items()}
+            result = {name + k: v for name, r in results.items() for k, v in r.items()}
             row = {"schritt": step, "verlust": float(np.mean(losses)), **result}
             losses = []
             writer = writer or csv.DictWriter(log, row)
@@ -141,7 +140,8 @@ def main():
                   f" {(time.time() - start) / 60:.1f} min", flush=True)
             state = {"task": args.task, "size": size, "model": model.state_dict(), "result": row}
             save(folder / "last.pt", state)
-            score = result["bilder_richtig"] - 0.001 * np.nan_to_num(result["fehler_mm"], nan=100)
+            score = np.mean([r["bilder_richtig"] - 0.001 * np.nan_to_num(r["fehler_mm"], nan=100)
+                             for r in results.values()])
             if score > best:
                 best = score
                 save(folder / "best.pt", state)
