@@ -25,8 +25,20 @@ interface EditorOptions {
 const MAX_DARTS = 3;
 const ACCENT = '#ffd23f';
 const GRAB_RADIUS = 28;
-const LOUPE_RADIUS = 58;
+const LOUPE_RADIUS = 92;
 const LOUPE_ZOOM = 3.5;
+
+/** Hellt nur dunkle Stellen auf, damit die Pfeilspitze auf schwarzen Feldern sichtbar wird. */
+function liftShadows({ data }: ImageData): void {
+  for (let i = 0; i < data.length; i += 4) {
+    const light = 0.3 * data[i] + 0.59 * data[i + 1] + 0.11 * data[i + 2];
+    if (light >= 110) continue;
+    const gain = 1 + 1.6 * (1 - light / 110);
+    data[i] *= gain;
+    data[i + 1] *= gain;
+    data[i + 2] *= gain;
+  }
+}
 
 /** Zeigt ein Foto, auf dem sich die Scheibe ausrichten und Pfeilspitzen markieren lassen. */
 export class PhotoEditor {
@@ -36,6 +48,7 @@ export class PhotoEditor {
   private points: Point[] = [];
   private mapping: BoardMapping | null;
   private drag: { target: Point; offset: Point } | null = null;
+  private readonly loupe = h('canvas');
   private readonly resize = new ResizeObserver(() => this.draw());
 
   constructor(private readonly options: EditorOptions) {
@@ -77,6 +90,7 @@ export class PhotoEditor {
   }
 
   destroy(): void {
+    this.loupe.width = this.loupe.height = 0;
     this.resize.disconnect();
   }
 
@@ -222,9 +236,12 @@ export class PhotoEditor {
     width: number,
   ): void {
     const p = toView(target);
-    const r = LOUPE_RADIUS;
-    const x = Math.min(Math.max(p.x, r + 4), width - r - 4);
-    const y = p.y > r * 2 + 40 ? p.y - r - 36 : p.y + r + 36;
+    const r = Math.min(LOUPE_RADIUS, width * 0.24);
+    // Über dem Finger; ist dort kein Platz, daneben statt darunter, wo die Hand sie verdecken würde.
+    const above = p.y > r * 2 + 40;
+    const beside = p.x > width * 0.4 ? r + 4 : width - r - 4;
+    const x = above ? Math.min(Math.max(p.x, r + 4), width - r - 4) : beside;
+    const y = above ? p.y - r - 36 : r + 4;
     const zoom = scale * LOUPE_ZOOM;
     const half = r / zoom;
     context.save();
@@ -233,7 +250,16 @@ export class PhotoEditor {
     context.fillStyle = '#0b0d0f';
     context.fill();
     context.clip();
-    context.drawImage(this.options.frame, target.x - half, target.y - half, half * 2, half * 2, x - r, y - r, r * 2, r * 2);
+    const side = Math.round(r * 2 * Math.min(window.devicePixelRatio, 2));
+    if (this.loupe.width !== side) this.loupe.width = this.loupe.height = side;
+    const detail = this.loupe.getContext('2d', { willReadFrequently: true })!;
+    detail.fillStyle = '#0b0d0f';
+    detail.fillRect(0, 0, side, side);
+    detail.drawImage(this.options.frame, target.x - half, target.y - half, half * 2, half * 2, 0, 0, side, side);
+    const pixels = detail.getImageData(0, 0, side, side);
+    liftShadows(pixels);
+    detail.putImageData(pixels, 0, 0);
+    context.drawImage(this.loupe, x - r, y - r, r * 2, r * 2);
     context.beginPath();
     context.moveTo(x - r, y);
     context.lineTo(x - 5, y);
