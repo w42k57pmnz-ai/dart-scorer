@@ -8,13 +8,16 @@ export const SEGMENTS = [
   20, 1, 18, 4, 13, 6, 10, 15, 2, 17, 3, 19, 7, 16, 8, 11, 14, 9, 12, 5,
 ] as const;
 
-/** Genormte Radien in mm. */
+/**
+ * Radien der Feldgrenzen in mm. Die Ringe sind im Lichten 8 mm breit, von Farbkante zu
+ * Farbkante aber rund 10 mm (nachgemessen an Fotos einer Winmau Blade 6).
+ */
 export const RADII = {
   innerBull: 6.35,
   outerBull: 15.9,
-  tripleInner: 99,
+  tripleInner: 97,
   tripleOuter: 107,
-  doubleInner: 162,
+  doubleInner: 160,
   doubleOuter: 170,
 } as const;
 

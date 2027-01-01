@@ -130,6 +130,10 @@ th[scope='col'] { max-width: 8rem; overflow: hidden; text-overflow: ellipsis; wh
 /* Kamera und Foto */
 .camera {
   display: flex;
+  /* Sonst öffnet langes Drücken beim Ziehen das Textmenü von iOS. */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   flex-direction: column;
   gap: 0.5rem;
   height: 100dvh;

@@ -32,8 +32,8 @@ describe('hitAt', () => {
   });
 
   it('trennt die Ringe an ihren Kanten', () => {
-    expect([at(98.9, 0), at(99.1, 0), at(106.9, 0), at(107.1, 0)]).toEqual(['S20', 'T20', 'T20', 'S20']);
-    expect([at(161.9, 0), at(162.1, 0), at(169.9, 0), at(170.1, 0)]).toEqual(['S20', 'D20', 'D20', 'MISS']);
+    expect([at(96.9, 0), at(97.1, 0), at(106.9, 0), at(107.1, 0)]).toEqual(['S20', 'T20', 'T20', 'S20']);
+    expect([at(159.9, 0), at(160.1, 0), at(169.9, 0), at(170.1, 0)]).toEqual(['S20', 'D20', 'D20', 'MISS']);
   });
 
   it('berechnet die Punkte', () => {

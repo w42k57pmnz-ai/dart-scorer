@@ -42,6 +42,8 @@ export class PhotoEditor {
     this.calibration = options.calibration.map((p) => ({ ...p }));
     this.mapping = boardMapping(this.calibration);
     this.element.addEventListener('pointerdown', this.onDown);
+    // iOS öffnet Lupe und Textmenü über Touch-Ereignisse, nicht über Pointer-Ereignisse.
+    this.element.addEventListener('touchstart', (event) => event.preventDefault(), { passive: false });
     this.element.addEventListener('pointermove', this.onMove);
     this.element.addEventListener('pointerup', this.onUp);
     this.element.addEventListener('pointercancel', this.onUp);
