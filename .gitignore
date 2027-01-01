@@ -9,3 +9,8 @@ training/runs/
 # Lokale Claude-Einstellungen
 .claude/
 __pycache__/
+# Private Fotos, niemals hochladen
+Eigene Bilder/
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[hH][eE][iI][cC]
