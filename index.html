@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#14181c" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Darts" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="icon" type="image/png" href="./icon-192.png" />
+    <title>Dart Scorer</title>
+  </head>
+  <body>
+    <main>
+      <h1>Dart Scorer</h1>
+      <p id="hit" class="hit" role="status">Tippe auf die Scheibe</p>
+      <div id="board"></div>
+      <section>
+        <h2>Geräte-Check</h2>
+        <p>Prüft, ob Kamera und KI-Beschleunigung auf diesem Gerät funktionieren. Es wird kein Bild gespeichert oder gesendet.</p>
+        <button id="check" type="button">Gerät prüfen</button>
+        <ul id="check-result" aria-live="polite"></ul>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

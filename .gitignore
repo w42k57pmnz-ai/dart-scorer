@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+# Trainingsbilder und Modelle im Training gehören nicht ins öffentliche Repository
+training/data/
+training/runs/
+
+# Lokale Claude-Einstellungen
+.claude/
