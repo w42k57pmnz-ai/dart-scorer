@@ -20,7 +20,8 @@ Web-App (PWA) fürs iPhone: Dart-Zähler mit Checkout-Vorschlägen und später a
 
 - [x] Grundgerüst, Scheibengeometrie, Geräte-Check
 - [x] Phase 0a: Spielzähler, Checkout-Vorschläge, Statistik
-- [ ] Phase 0b: Sammelmodus für Trainingsbilder, Datensicherung (Export und Import)
+- [x] Phase 0b: Foto-Eingabe und Sammelmodus für Trainingsbilder (höchstens 300 MB auf dem Gerät)
+- [ ] Phase 0c: Datensicherung für Spielstand und Statistik
 - [ ] Phase 1: automatische Scheibenerkennung mit Overlay
 - [ ] Phase 2: Training des Pfeilmodells
 - [ ] Phase 3: Wurfablauf, Nachfrage bei Unsicherheit, Nachtraining

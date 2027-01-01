@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { average, replay, type GameConfig } from '../src/core/game';
+import { MISS, hitFromLabel } from '../src/core/board';
+import { enterVisit, average, replay, type GameConfig } from '../src/core/game';
 import { totals } from '../src/core/history';
 
 const base: GameConfig = { players: ['A', 'B'], startScore: 501, doubleOut: true, legsToWin: 1 };
@@ -54,6 +55,27 @@ describe('replay', () => {
     const s = play('T20 T20 T20 T20', { players: ['A'] });
     expect(s.current).toBe(0);
     expect(s.players[0].remaining).toBe(261);
+  });
+});
+
+describe('enterVisit', () => {
+  const hits = (labels: string) => labels.split(' ').map((l) => hitFromLabel(l)!);
+
+  it('ersetzt die laufende Aufnahme und füllt fehlende Pfeile als daneben auf', () => {
+    const game = { config: base, darts: ['T20'] };
+    enterVisit(game, hits('T20 S5'));
+    expect(game.darts).toEqual(['T20', 'S5', MISS.label]);
+    expect(replay(game).current).toBe(1);
+  });
+
+  it('hört nach Sieg oder Überwerfen auf', () => {
+    const won = { config: { ...base, startScore: 40 }, darts: [] };
+    enterVisit(won, hits('D20 T20 T20'));
+    expect(won.darts).toEqual(['D20']);
+    const bust = { config: { ...base, startScore: 40 }, darts: [] };
+    enterVisit(bust, hits('T20 T20 T20'));
+    expect(bust.darts).toEqual(['T20']);
+    expect(replay(bust).current).toBe(1);
   });
 });
 

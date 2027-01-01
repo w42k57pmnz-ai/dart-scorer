@@ -10,6 +10,8 @@ interface GameOptions {
   /** Nach jeder Änderung, damit der Stand gesichert wird. */
   onChange(): void;
   onPause(): void;
+  /** Die laufende Aufnahme per Foto eingeben. */
+  onPhoto(): void;
   /** Spiel ist zu Ende und bestätigt. */
   onFinish(state: GameState, rematch: boolean): void;
 }
@@ -28,13 +30,14 @@ function playerCard(state: GameState, index: number, showLegs: boolean): HTMLEle
   );
 }
 
-export function gameScreen({ game, onChange, onPause, onFinish }: GameOptions): HTMLElement {
+export function gameScreen({ game, onChange, onPause, onPhoto, onFinish }: GameOptions): HTMLElement {
   const { config } = game;
   const players = h('ol', { className: `players count-${config.players.length}` });
   const visit = h('div', { className: 'visit' });
   const message = h('p', { className: 'message', role: 'status' });
   const undo = h('button', { type: 'button', className: 'secondary' }, 'Rückgängig');
   const miss = h('button', { type: 'button', className: 'secondary' }, 'Daneben');
+  const photo = h('button', { type: 'button', className: 'secondary' }, 'Foto');
   const pause = h('button', { type: 'button', className: 'secondary' }, 'Menü');
 
   const add = (label: string) => {
@@ -44,6 +47,7 @@ export function gameScreen({ game, onChange, onPause, onFinish }: GameOptions): 
   const board = createBoard((hit) => add(hit.label));
   miss.addEventListener('click', () => add(MISS.label));
   pause.addEventListener('click', onPause);
+  photo.addEventListener('click', onPhoto);
   const undoLast = () => {
     game.darts.pop();
     changed();
@@ -57,7 +61,7 @@ export function gameScreen({ game, onChange, onPause, onFinish }: GameOptions): 
     visit,
     message,
     board.element,
-    h('div', { className: 'actions' }, undo, miss, pause),
+    h('div', { className: 'actions' }, undo, miss, photo, pause),
   );
   const root = h('main', { className: 'game' });
 

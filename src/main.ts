@@ -1,7 +1,9 @@
 import './style.css';
-import type { GameConfig, GameState } from './core/game';
+import { enterVisit, type GameConfig, type GameState } from './core/game';
 import { load, save } from './storage';
 import { gameScreen } from './ui/gameScreen';
+import { imagesScreen } from './ui/imagesScreen';
+import { photoScreen, type PhotoOptions } from './ui/photoScreen';
 import { setupScreen } from './ui/setupScreen';
 import { statsScreen } from './ui/statsScreen';
 import { keepAwake } from './ui/wakeLock';
@@ -28,6 +30,7 @@ function showSetup(): void {
       onResume: showGame,
       onStart: start,
       onStats: () => show(statsScreen(data.history, showSetup)),
+      onImages: showImages,
     }),
   );
 }
@@ -42,7 +45,56 @@ function start(config: GameConfig): void {
 function showGame(): void {
   if (!data.game) return showSetup();
   keepAwake(true);
-  show(gameScreen({ game: data.game, onChange: persist, onPause: showSetup, onFinish: finish }));
+  const game = data.game;
+  show(
+    gameScreen({
+      game,
+      onChange: persist,
+      onPause: showSetup,
+      onPhoto: () =>
+        showPhoto({
+          submitLabel: 'Punkte übernehmen',
+          hint: 'Tippe nacheinander auf die Pfeilspitzen in der Scheibe. Was fehlt, zählt als daneben.',
+          onClose: showGame,
+          onSubmit(hits) {
+            enterVisit(game, hits);
+            persist();
+            return false;
+          },
+        }),
+      onFinish: finish,
+    }),
+  );
+}
+
+function showImages(): void {
+  keepAwake(false);
+  show(
+    imagesScreen({
+      onBack: showSetup,
+      onCapture: () =>
+        showPhoto({
+          submitLabel: 'Bild speichern',
+          hint: 'Tippe auf jede Pfeilspitze in der Scheibe. Auch Bilder ganz ohne Pfeile helfen.',
+          onClose: showImages,
+          onSubmit: () => true,
+        }),
+    }),
+  );
+}
+
+function showPhoto(options: Omit<PhotoOptions, 'calibration' | 'onCalibration'>): void {
+  keepAwake(true);
+  show(
+    photoScreen({
+      ...options,
+      calibration: data.calibration,
+      onCalibration(calibration) {
+        data.calibration = calibration;
+        persist();
+      },
+    }),
+  );
 }
 
 function finish(state: GameState, rematch: boolean): void {

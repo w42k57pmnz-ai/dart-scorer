@@ -1,3 +1,5 @@
+import { cameraErrorText, closeCamera, openCamera } from './camera';
+
 export interface CheckResult {
   name: string;
   ok: boolean;
@@ -6,22 +8,15 @@ export interface CheckResult {
 
 async function checkCamera(): Promise<CheckResult> {
   const name = 'Kamera';
-  if (!navigator.mediaDevices?.getUserMedia) {
-    return { name, ok: false, detail: 'nicht verfügbar (HTTPS nötig)' };
-  }
   let stream: MediaStream | undefined;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { facingMode: 'environment', width: { ideal: 3840 }, height: { ideal: 2160 } },
-    });
+    stream = await openCamera();
     const { width, height, frameRate } = stream.getVideoTracks()[0].getSettings();
     return { name, ok: true, detail: `${width} × ${height}, ${Math.round(frameRate ?? 0)} Bilder/s` };
   } catch (error) {
-    const denied = error instanceof DOMException && error.name === 'NotAllowedError';
-    return { name, ok: false, detail: denied ? 'Zugriff nicht erlaubt' : 'keine Kamera gefunden' };
+    return { name, ok: false, detail: cameraErrorText(error) };
   } finally {
-    stream?.getTracks().forEach((track) => track.stop());
+    closeCamera(stream);
   }
 }
 

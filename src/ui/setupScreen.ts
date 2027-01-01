@@ -10,6 +10,7 @@ interface SetupOptions {
   onResume(): void;
   onStart(config: GameConfig): void;
   onStats(): void;
+  onImages(): void;
 }
 
 function choice(
@@ -65,7 +66,7 @@ function deviceCheck(): HTMLElement {
   );
 }
 
-export function setupScreen({ config, canResume, onResume, onStart, onStats }: SetupOptions): HTMLElement {
+export function setupScreen({ config, canResume, onResume, onStart, onStats, onImages }: SetupOptions): HTMLElement {
   const list = h('div', { className: 'players-edit' });
   const error = h('p', { className: 'error', role: 'alert' });
   const addButton = h('button', { type: 'button', className: 'secondary' }, 'Spieler hinzufügen');
@@ -132,6 +133,8 @@ export function setupScreen({ config, canResume, onResume, onStart, onStats }: S
 
   const stats = h('button', { type: 'button', className: 'secondary' }, 'Statistik');
   stats.addEventListener('click', onStats);
+  const images = h('button', { type: 'button', className: 'secondary' }, 'Trainingsbilder für die KI');
+  images.addEventListener('click', onImages);
   const resume = h('button', { type: 'button' }, 'Laufendes Spiel fortsetzen');
   resume.addEventListener('click', onResume);
 
@@ -141,6 +144,7 @@ export function setupScreen({ config, canResume, onResume, onStart, onStats }: S
     h('header', { className: 'bar' }, h('h1', {}, 'Dart Scorer'), stats),
     canResume && resume,
     form,
+    images,
     deviceCheck(),
   );
 }

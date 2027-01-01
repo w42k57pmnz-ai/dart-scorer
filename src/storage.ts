@@ -1,5 +1,6 @@
 import type { Game, GameConfig } from './core/game';
 import type { FinishedGame } from './core/history';
+import type { SavedCalibration } from './ui/photoScreen';
 
 const KEY = 'dart-scorer:v1';
 
@@ -8,12 +9,15 @@ export interface Saved {
   game: Game | null;
   lastConfig: GameConfig;
   history: FinishedGame[];
+  /** Lage der Scheibe im Kamerabild. */
+  calibration: SavedCalibration | null;
 }
 
 const defaults = (): Saved => ({
   game: null,
   lastConfig: { players: ['Spieler 1', 'Spieler 2'], startScore: 501, doubleOut: true, legsToWin: 1 },
   history: [],
+  calibration: null,
 });
 
 export function load(): Saved {

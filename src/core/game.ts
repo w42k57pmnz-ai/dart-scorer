@@ -1,4 +1,4 @@
-import { hitFromLabel, type Hit } from './board';
+import { hitFromLabel, MISS, type Hit } from './board';
 
 export interface GameConfig {
   players: string[];
@@ -87,6 +87,19 @@ export function replay({ config, darts }: Game): GameState {
     if (hit && state.winner === null) applyDart(state, config, hit);
   }
   return state;
+}
+
+/**
+ * Trägt eine ganze Aufnahme ein und ersetzt dabei schon eingetippte Würfe dieser Aufnahme.
+ * Fehlende Pfeile zählen als daneben. Endet die Aufnahme vorher (Sieg oder überworfen),
+ * entfallen die übrigen Würfe.
+ */
+export function enterVisit(game: Game, hits: Hit[]): void {
+  game.darts.length -= replay(game).visit.length;
+  for (let i = 0; i < 3; i++) {
+    game.darts.push((hits[i] ?? MISS).label);
+    if (replay(game).visit.length === 0) return;
+  }
 }
 
 function applyDart(state: GameState, config: GameConfig, hit: Hit): void {
