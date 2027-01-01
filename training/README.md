@@ -2,6 +2,8 @@
 
 Zwei kleine Modelle: `board` findet vier Ankerpunkte der Scheibe, `tips` findet danach die Pfeilspitzen in der entzerrten Draufsicht. Punkte und Felder werden daraus berechnet.
 
+Ist eine Spitze verdeckt, wird sie aus dem restlichen Pfeil geschätzt: Jeder sichtbare Pfeilpixel sagt vorher, wo seine Spitze liegt, und die Mehrheit entscheidet.
+
     python import_images.py paket.zip    # Bilderpaket aus der App übernehmen
     python train.py board
     python train.py tips

@@ -126,40 +126,44 @@ def _view(camera, points):
     return p[:, :2] / p[:, 2:]
 
 
-def _sample_tips(rng):
-    count = rng.choice([0, 1, 2, 3, 3, 3])
+def _sample_tips(rng, tight):
+    count = 3 if tight else rng.choice([0, 1, 2, 3, 3, 3])
+    spread = rng.choice([4, 9])  # mm; sehr enge Gruppen verdecken sich oft gegenseitig
     tips = []
     center = None
     for _ in range(count):
-        if center is not None and rng.random() < 0.45:  # eng gruppierte Pfeile
-            tip = center + rng.normal(0, 9, 2)
+        if center is not None and (tight or rng.random() < 0.5):
+            tip = center + rng.normal(0, 4 if tight else spread, 2)
         elif rng.random() < 0.35:
             tip = on_board(rng.choice([102, 165]) + rng.normal(0, 5), rng.uniform(0, 360))
         else:
             tip = on_board(190 * np.sqrt(rng.random()), rng.uniform(0, 360))
-        if np.hypot(*tip) < 195 and all(np.hypot(*(tip - t)) > 3 for t in tips):
+        if np.hypot(*tip) < 195 and all(np.hypot(*(tip - t)) > 2.5 for t in tips):
             tips.append(tip)
             center = tip
     return np.array(tips).reshape(-1, 2)
 
 
 def _draw_darts(rng, image, camera, tips):
+    """Zeichnet die Pfeile und liefert, welcher Pfeil an welchem Pixel sichtbar ist (0 = keiner)."""
     scale = image.width
     light = rng.normal(0, 0.5, 2)
     body = [tuple(rng.integers(40, 230, 3).tolist()) for _ in range(3)]
     flight = tuple(rng.integers(0, 256, 3).tolist())
-    lengths = np.cumsum([rng.uniform(22, 34), rng.uniform(38, 55), rng.uniform(25, 50), rng.uniform(30, 42)])
+    full = np.cumsum([rng.uniform(28, 42), rng.uniform(38, 55), rng.uniform(25, 50), rng.uniform(30, 42)])
     widths = (2.2, rng.uniform(5.5, 8), rng.uniform(3, 5.5))
     lean = rng.normal(0, 0.12, 2)
     darts = []
-    for x, y in tips:
+    for number, (x, y) in enumerate(tips, 1):
         axis = np.array([*(lean + rng.normal(0, 0.1, 2)), 1.0])
         axis /= np.linalg.norm(axis)
-        darts.append((np.array([x, y, 0.0]), axis, rng.uniform(0, np.pi / 2)))
+        # Jeder Pfeil steckt unterschiedlich tief. Gesucht ist immer der Eintrittspunkt (Höhe 0).
+        depth = rng.uniform(4, 22)
+        darts.append((np.array([x, y, 0.0]), axis, rng.uniform(0, np.pi / 2), number, full - depth))
 
     shadow = Image.new("L", image.size)
     pen = ImageDraw.Draw(shadow)
-    for tip, axis, _ in darts:
+    for tip, axis, _, _, lengths in darts:
         for a, b, w in ((0, lengths[2], 5), (lengths[2], lengths[3], 26)):
             ends = [(tip + axis * s) * [1, 1, 0] + np.array([*light, 0]) * s * axis[2] for s in (a, b)]
             p = _view(camera, ends)
@@ -169,14 +173,17 @@ def _draw_darts(rng, image, camera, tips):
     image.paste((0, 0, 0), (0, 0), shadow.point(lambda v, k=rng.uniform(0.15, 0.6): int(v * k)))
 
     pen = ImageDraw.Draw(image)
+    visible = Image.new("L", image.size)
+    marker = ImageDraw.Draw(visible)
     # Weiter entfernte Pfeile zuerst, damit nähere sie verdecken.
     position = -np.linalg.inv(camera[:, :3]) @ camera[:, 3]
-    for tip, axis, turn in sorted(darts, key=lambda d: -np.linalg.norm(d[0] + d[1] * 80 - position)):
+    for tip, axis, turn, number, lengths in sorted(darts, key=lambda d: -np.linalg.norm(d[0] + d[1] * 80 - position)):
         start = 0.0
         for end, width, color in zip(lengths[:3], widths, body):
             p = _view(camera, [tip + axis * start, tip + axis * end])
             unit = np.linalg.norm(np.diff(_view(camera, [tip + axis * start, tip + axis * start + [1, 0, 0]]), axis=0))
             pen.line([tuple(v) for v in p], fill=color, width=max(1, round(width * unit)))
+            marker.line([tuple(v) for v in p], fill=number, width=max(1, round(width * unit)))
             light_edge = tuple(min(255, c + 60) for c in color)
             pen.line([tuple(v) for v in p], fill=light_edge, width=max(1, round(width * unit * 0.25)))
             start = end
@@ -186,11 +193,17 @@ def _draw_darts(rng, image, camera, tips):
             root, tail = tip + axis * lengths[2], tip + axis * lengths[3]
             shape = [root, root + axis * 10 + s * 18, tail + s * 16, tail - s * 16, root + axis * 10 - s * 18]
             shade = rng.uniform(0.6, 1.1)
-            pen.polygon([tuple(v) for v in _view(camera, shape)], fill=tuple(int(min(255, c * shade)) for c in flight))
+            outline = [tuple(v) for v in _view(camera, shape)]
+            pen.polygon(outline, fill=tuple(int(min(255, c * shade)) for c in flight))
+            marker.polygon(outline, fill=number)
+    return visible
 
 
-def render(rng, size=640, fill=(0.8, 1.05)):
-    """`fill` ist ungefähr der Anteil der Scheibe am Bild. Liefert Bild, Ankerpunkte (4x2) und Pfeilspitzen (nx2) in Bildpixeln."""
+def render(rng, size=640, fill=(0.8, 1.05), tight=False):
+    """`fill` ist ungefähr der Anteil der Scheibe am Bild, `tight` steckt alle Pfeile eng zusammen.
+
+    Liefert Bild, Ankerpunkte (4x2),
+    Pfeilspitzen (nx2) in Bildpixeln und die Karte der sichtbaren Pfeile."""
     big = size * 2
     camera = _camera(rng, big, fill)
     plane = camera[:, [0, 1, 3]]
@@ -208,7 +221,8 @@ def render(rng, size=640, fill=(0.8, 1.05)):
         shadow = mask.resize((200, 200)).filter(ImageFilter.GaussianBlur(rng.uniform(1, 5))).resize((big, big))
         image.paste((0, 0, 0), offset, shadow.point(lambda v, k=rng.uniform(0.2, 0.6): int(v * k)))
     image.paste(board, (0, 0), mask)
-    tips = _sample_tips(rng)
-    _draw_darts(rng, image, camera, tips)
+    tips = _sample_tips(rng, tight)
+    visible = _draw_darts(rng, image, camera, tips).resize((size, size), Image.NEAREST)
     image = image.resize((size, size), Image.BOX)
-    return image, project(plane, ANCHORS) / 2, project(plane, tips) / 2 if len(tips) else np.zeros((0, 2))
+    points = project(plane, tips) / 2 if len(tips) else np.zeros((0, 2))
+    return image, project(plane, ANCHORS) / 2, points, visible

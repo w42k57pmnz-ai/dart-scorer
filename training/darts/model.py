@@ -47,10 +47,59 @@ def focal_loss(logits, target):
     """Focal Loss für Punktkarten (wie bei CenterNet), gemittelt pro Punkt."""
     logits = logits.float()
     p = torch.sigmoid(logits).clamp(1e-5, 1 - 1e-5)
-    peak = target > 0.88  # Rasterpunkte direkt an der wahren Stelle
+    peak = target == 1
     positive = (1 - p) ** 2 * torch.log(p) * peak
     negative = (1 - target) ** 4 * p**2 * torch.log(1 - p) * ~peak
     return -(positive.sum() + negative.sum()) / peak.sum().clamp(min=1)
+
+
+def tips_loss(logits, target):
+    """Spitzen plus "wo ist ein Pfeil und wo liegt seine Spitze". NaN heißt: bei Fotos unbekannt."""
+    loss = focal_loss(logits[:, :1], target[:, :1])
+    known = ~torch.isnan(target[:, 1, 0, 0])
+    if known.any():
+        logits, target = logits[known].float(), target[known]
+        weight = torch.tensor(5.0, device=logits.device)
+        loss = loss + F.binary_cross_entropy_with_logits(logits[:, 1], target[:, 1], pos_weight=weight)
+        dart = target[:, 1:2] > 0.5
+        error = F.smooth_l1_loss(logits[:, 2:], target[:, 2:], beta=0.05, reduction="none")
+        loss = loss + 2 * (error * dart).sum() / dart.sum().clamp(min=1)
+    return loss
+
+
+def find_tips(logits, mm, vote_scale, limit=3, use_votes=True):
+    """Pfeilspitzen (x, y, Sicherheit, geschätzt).
+
+    Sichtbare Spitzen kommen aus der Punktkarte. Zeigen genügend Pfeilpixel gemeinsam auf eine
+    Stelle ohne gefundene Spitze, ist diese verdeckt und wird aus den Stimmen geschätzt.
+    """
+    found = [(*p, False) for p in find_points(logits[0], limit)]
+    if not use_votes:
+        return found
+    size = logits.shape[-1] * 2
+    ys, xs = torch.where(logits[1] > 0)
+    if len(xs) == 0:
+        return found
+    grid = torch.stack([xs, ys], 1) * 2 + 0.5
+    target = grid + logits[2:, ys, xs].float().T * size / vote_scale
+    near = 7 / mm  # Umkreis, in dem Stimmen zur selben Spitze zählen
+    minimum = 120 / (2 * mm) ** 2  # Stimmen, die einer sichtbaren Pfeilfläche von 120 mm² entsprechen
+    free = torch.ones(len(target), dtype=torch.bool, device=target.device)
+    for x, y, *_ in found:
+        free &= (target - target.new_tensor([x, y])).norm(dim=1) > near * 1.5
+    while len(found) < limit and free.sum() >= minimum:
+        votes = target[free]
+        sample = votes[torch.linspace(0, len(votes) - 1, min(len(votes), 200)).long()]
+        support = (torch.cdist(sample, votes) < near).sum(1)
+        center = sample[support.argmax()]
+        for _ in range(3):
+            center = votes[(votes - center).norm(dim=1) < near].median(0).values
+        count = int(((votes - center).norm(dim=1) < near).sum())
+        if count < minimum:
+            break
+        found.append((float(center[0]), float(center[1]), count / max(1, int(free.sum())), True))
+        free &= (target - center).norm(dim=1) > near * 1.5
+    return found
 
 
 def find_points(logits, limit, threshold=0.3, radius=3):

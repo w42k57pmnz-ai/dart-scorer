@@ -13,7 +13,9 @@ from .limits import DATA
 
 VIEW_MM = 200  # halbe Kantenlänge der entzerrten Draufsicht
 SIZES = {"board": 512, "tips": 800}
-CHANNELS = {"board": 4, "tips": 1}
+# tips: Spitze, "hier ist ein Pfeil" und der Weg von dort zur Spitze (x, y)
+CHANNELS = {"board": 4, "tips": 4}
+VOTE_SCALE = 10  # Der Weg zur Spitze wird in Zehnteln der Bildbreite gelernt.
 STRIDE = 2  # Auflösung der Ausgabe: halbe Eingabegröße
 
 
@@ -37,20 +39,21 @@ def load_real(item):
     image = Image.open(DATA / "images" / f"{item['id']}.jpg").convert("RGB")
     anchors = np.array([[p["x"], p["y"]] for p in item["anchors"]], float)
     tips = np.array([[p["x"], p["y"]] for p in item["darts"]], float).reshape(-1, 2)
-    return image, anchors, tips
+    return image, anchors, tips, None  # Welche Pixel zum Pfeil gehören, ist bei Fotos unbekannt.
 
 
-def warp(image, matrix, size, fill=(0, 0, 0)):
+def warp(image, matrix, size, fill=(0, 0, 0), exact=False):
     """Wendet eine Abbildung Bild -> Ausgabe an, mit Vorverkleinerung gegen Treppeneffekte."""
     corners = project(matrix, [[0, 0], [image.width, 0], [image.width, image.height], [0, image.height]])
     edges = np.linalg.norm(corners - np.roll(corners, 1, 0), axis=1).max() / max(image.size)
-    factor = int(1 / edges) if edges < 0.5 else 1
+    factor = int(1 / edges) if edges < 0.5 and not exact else 1
     if factor > 1:
         image = image.reduce(factor)
         matrix = matrix @ np.diag([factor, factor, 1.0])
     inverse = np.linalg.inv(matrix)
     inverse /= inverse[2, 2]
-    return image.transform((size, size), Image.PERSPECTIVE, inverse.ravel()[:8], Image.BILINEAR, fillcolor=fill)
+    return image.transform((size, size), Image.PERSPECTIVE, inverse.ravel()[:8],
+                           Image.NEAREST if exact else Image.BILINEAR, fillcolor=fill)
 
 
 def photometric(rng, image):
@@ -76,13 +79,28 @@ def heatmap(points, size, sigma):
     out = np.zeros((size // STRIDE, size // STRIDE), np.float32)
     for x, y in points:
         out = np.maximum(out, np.exp(-((grid[None] - x) ** 2 + (grid[:, None] - y) ** 2) / (2 * sigma**2)))
+        # Der nächste Rasterpunkt ist genau 1, sonst gäbe es für manche Punkte kein klares Ziel.
+        if 0 <= x < size and 0 <= y < size:
+            out[int(y) // STRIDE, int(x) // STRIDE] = 1
     return out.astype(np.float32)
 
 
-def prepare(task, image, anchors, tips, size, rng=None):
+def votes(visible, points, size):
+    """Für jeden sichtbaren Pfeilpixel der Weg zu seiner Spitze, auch wenn diese verdeckt ist."""
+    grid = np.arange(size // STRIDE) * STRIDE + (STRIDE - 1) / 2
+    number = np.asarray(visible)[::STRIDE, ::STRIDE]
+    way = np.zeros((2, size // STRIDE, size // STRIDE), np.float32)
+    for i, (x, y) in enumerate(points, 1):
+        ys, xs = np.nonzero(number == i)
+        way[0, ys, xs] = (x - grid[xs]) / size * VOTE_SCALE
+        way[1, ys, xs] = (y - grid[ys]) / size * VOTE_SCALE
+    return np.concatenate([(number > 0)[None].astype(np.float32), way])
+
+
+def prepare(task, image, anchors, tips, visible, size, rng=None):
     """Ausschnitt fürs Modell. Mit rng zufällig verändert (Training), sonst neutral (Prüfung).
 
-    Liefert Bild, Zielpunkte in Pixeln und mm pro Pixel.
+    Liefert Bild, Zielpunkte in Pixeln, Karte der sichtbaren Pfeile und mm pro Pixel.
     """
     if task == "tips":
         source = anchors
@@ -90,7 +108,9 @@ def prepare(task, image, anchors, tips, size, rng=None):
             source = anchors + rng.normal(0, 0.8, (4, 2)) * np.linalg.norm(anchors[0] - anchors[2]) / 340
         matrix = board_to_view(size) @ homography(source, ANCHORS)
         view = warp(image, matrix, size)
-        return view, project(matrix, tips) if len(tips) else tips, 2 * VIEW_MM / size
+        if visible is not None:
+            visible = warp(visible, matrix, size, 0, exact=True)
+        return view, project(matrix, tips) if len(tips) else tips, visible, 2 * VIEW_MM / size
 
     center = anchors.mean(0)
     span = np.linalg.norm(anchors - center, axis=1).mean() * 2  # Durchmesser Doppelring in Bildpixeln
@@ -105,7 +125,7 @@ def prepare(task, image, anchors, tips, size, rng=None):
     matrix = np.array([[c, -n, target[0] - c * center[0] + n * center[1]],
                        [n, c, target[1] - n * center[0] - c * center[1]], [0, 0, 1]])
     fill = image.getpixel((2, 2))  # Rand in Wandfarbe auffüllen
-    return warp(image, matrix, size, fill), project(matrix, anchors), 340 / (span * s)
+    return warp(image, matrix, size, fill), project(matrix, anchors), None, 340 / (span * s)
 
 
 def to_tensor(image):
@@ -125,11 +145,15 @@ class DartDataset(torch.utils.data.Dataset):
     def __getitem__(self, index):
         rng = np.random.default_rng((self.seed, index))
         if rng.random() < self.real_share:
-            image, anchors, tips = load_real(self.real[rng.integers(len(self.real))])
+            sample = load_real(self.real[rng.integers(len(self.real))])
         else:
-            image, anchors, tips = synth.render(rng, 800) if self.task == "tips" else synth.render(rng, 560, (0.35, 1.0))
-        view, points, _ = prepare(self.task, image, anchors, tips, self.size, rng)
+            sample = synth.render(rng, 800) if self.task == "tips" else synth.render(rng, 560, (0.35, 1.0))
+        view, points, visible, _ = prepare(self.task, *sample, self.size, rng)
         sigma = self.size / 200
         groups = [[p] for p in points] if self.task == "board" else [points]
         target = np.stack([heatmap(g, self.size, sigma) for g in groups])
+        if self.task == "tips":
+            known = visible is not None
+            extra = votes(visible, points, self.size) if known else np.full((3, *target.shape[1:]), np.nan, np.float32)
+            target = np.concatenate([target, extra])
         return to_tensor(photometric(rng, view)), torch.from_numpy(target)

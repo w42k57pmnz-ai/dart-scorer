@@ -12,9 +12,9 @@ import numpy as np
 import torch
 
 from darts import limits, synth
-from darts.dataset import (CHANNELS, SIZES, DartDataset, board_to_view, load_real, prepare, real_items, to_tensor)
+from darts.dataset import (CHANNELS, SIZES, VOTE_SCALE, DartDataset, board_to_view, load_real, prepare, real_items, to_tensor)
 from darts.geometry import label_at, project
-from darts.model import PointNet, find_points, focal_loss
+from darts.model import PointNet, find_points, find_tips, focal_loss, tips_loss
 
 
 def validation_samples(task, size, count):
@@ -23,8 +23,8 @@ def validation_samples(task, size, count):
     if len(real) >= 8:
         raw, kind = (load_real(i) for i in real), f"{len(real)} eigene Bilder"
     else:
-        raw = (synth.render(np.random.default_rng((999, i)), 900) for i in range(count))
-        kind = f"{count} künstliche Bilder"
+        raw = (synth.render(np.random.default_rng((999, i)), 800, tight=i % 2 == 1) for i in range(count))
+        kind = f"{count} künstliche Bilder, die Hälfte mit eng steckenden Pfeilen"
     return [prepare(task, *r, size) for r in raw], kind
 
 
@@ -32,8 +32,9 @@ def validation_samples(task, size, count):
 def evaluate(model, task, samples, size, device):
     model.eval()
     errors, perfect, found, wanted, wrong = [], 0, 0, 0, 0
+    hidden = np.zeros(3, int)  # verdeckte Spitzen: Anzahl, gefunden, davon ohne Stimmen gefunden
     to_board = np.linalg.inv(board_to_view(size))
-    for image, points, mm in samples:
+    for image, points, visible, mm in samples:
         output = model(to_tensor(image)[None].to(device))[0]
         if task == "board":
             guess = [find_points(channel, 1, 0.0) for channel in output]
@@ -41,7 +42,15 @@ def evaluate(model, task, samples, size, device):
             errors += distance
             perfect += max(distance) < 4
             continue
-        guess = np.array([p[:2] for p in find_points(output[0], 3)]).reshape(-1, 2)
+        guess = np.array([p[:2] for p in find_tips(output, mm, VOTE_SCALE)]).reshape(-1, 2)
+        if visible is not None:
+            direct = np.array([p[:2] for p in find_tips(output, mm, VOTE_SCALE, use_votes=False)]).reshape(-1, 2)
+            numbers = np.asarray(visible)
+            for i, (x, y) in enumerate(points, 1):
+                if numbers[min(size - 1, int(y)), min(size - 1, int(x))] in (0, i):
+                    continue
+                hits = [bool(len(g)) and np.hypot(*(g - [x, y]).T).min() * mm < 8 for g in (guess, direct)]
+                hidden += [1, *hits]
         free = list(range(len(guess)))
         for point in points:
             distance = [np.hypot(*(guess[i] - point)) * mm for i in free]
@@ -56,6 +65,8 @@ def evaluate(model, task, samples, size, device):
     result = {"fehler_mm": float(np.median(errors)) if errors else float("nan"), "bilder_richtig": perfect / len(samples)}
     if task == "tips":
         result |= {"gefunden": found / max(1, wanted), "falsche": wrong / len(samples)}
+        if hidden[0]:
+            result |= {"verdeckt_gefunden": hidden[1] / hidden[0], "verdeckt_ohne_stimmen": hidden[2] / hidden[0]}
     return result
 
 
@@ -105,7 +116,7 @@ def main():
             images, target = images.to(device, non_blocking=True), target.to(device, non_blocking=True)
             with torch.autocast(device, enabled=device == "cuda"):
                 logits = model(images)
-            loss = focal_loss(logits, target)
+            loss = (tips_loss if args.task == "tips" else focal_loss)(logits, target)
             optimizer.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
